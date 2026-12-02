@@ -11,6 +11,7 @@ from services.wallstreet_engine import (
     compute_moat_scores,
     run_wallstreet_analysis,
 )
+from services.copilot_service import run_copilot_chat, generate_monthly_prediction
 
 app = FastAPI(
     title="AUREA · Santander & BICE Intelligence API",
@@ -53,6 +54,19 @@ class FundEvalRequest(BaseModel):
 
 class BatchQuotesRequest(BaseModel):
     tickers: List[str]
+
+
+class ChatRequest(BaseModel):
+    message: str
+    history: List[dict] = []
+    focused_ticker: Optional[str] = None
+    portfolio: List[dict] = []
+
+
+class PredictionRequest(BaseModel):
+    ticker: str
+    horizon_days: int = Field(default=30, ge=7, le=180)
+    backtest_mode: bool = False
 
 
 @app.get("/api/health")
@@ -256,3 +270,44 @@ def evaluate_fund(req: FundEvalRequest):
         custom_tac_pct=req.custom_tac_pct,
         expected_gross_return_pct=req.expected_gross_return_pct,
     )
+
+
+@app.post("/api/chat")
+def copilot_chat(
+    req: ChatRequest,
+    x_ai_provider: Optional[str] = Header(default="gemini"),
+    x_ai_model: Optional[str] = Header(default=""),
+    x_ai_key: Optional[str] = Header(default=""),
+):
+    try:
+        return run_copilot_chat(
+            message=req.message,
+            history=req.history,
+            focused_ticker=req.focused_ticker,
+            portfolio=req.portfolio,
+            ai_provider=x_ai_provider or "gemini",
+            ai_model=x_ai_model or "",
+            ai_key=x_ai_key or "",
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Error en Consultor IA: {exc}")
+
+
+@app.post("/api/predictions/generate")
+def create_prediction(
+    req: PredictionRequest,
+    x_ai_provider: Optional[str] = Header(default="gemini"),
+    x_ai_model: Optional[str] = Header(default=""),
+    x_ai_key: Optional[str] = Header(default=""),
+):
+    try:
+        return generate_monthly_prediction(
+            ticker=req.ticker,
+            horizon_days=req.horizon_days,
+            backtest_mode=req.backtest_mode,
+            ai_provider=x_ai_provider or "gemini",
+            ai_model=x_ai_model or "",
+            ai_key=x_ai_key or "",
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Error generando predicción: {exc}")

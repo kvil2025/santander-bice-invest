@@ -4,6 +4,8 @@ import {
   LineChart,
   Layers,
   Briefcase,
+  MessageSquare,
+  Target,
   SlidersHorizontal,
   X,
   Lock,
@@ -15,6 +17,8 @@ import OverviewTab from './components/OverviewTab'
 import WallStreetTerminal from './components/WallStreetTerminal'
 import MutualFundsTab from './components/MutualFundsTab'
 import PortfolioTab from './components/PortfolioTab'
+import CopilotChatTab from './components/CopilotChatTab'
+import PredictionsTab from './components/PredictionsTab'
 
 const PROVIDER_MODELS = {
   gemini: [
@@ -136,11 +140,13 @@ export default function App() {
           </button>
 
           {/* Apple Segmented Control Navigation */}
-          <nav className="hidden md:flex items-center apple-segmented">
+          <nav className="hidden lg:flex items-center apple-segmented">
             {[
               { id: 'overview', label: 'Resumen', icon: LayoutGrid },
-              { id: 'terminal', label: 'Wall Street (9)', icon: LineChart },
-              { id: 'funds', label: 'Fondos Mutuos', icon: Layers },
+              { id: 'terminal', label: 'Wall St. (9)', icon: LineChart },
+              { id: 'funds', label: 'Fondos', icon: Layers },
+              { id: 'chat', label: 'Consultor IA', icon: MessageSquare },
+              { id: 'predictions', label: 'Predicciones', icon: Target },
               { id: 'portfolio', label: 'Portafolio', icon: Briefcase },
             ].map((tab) => {
               const Icon = tab.icon
@@ -149,7 +155,7 @@ export default function App() {
                 <button
                   key={tab.id}
                   onClick={() => setActiveTab(tab.id)}
-                  className={`px-4 py-1.5 rounded-[11px] text-[13px] font-medium inline-flex items-center gap-1.5 transition-all ${
+                  className={`px-3 py-1.5 rounded-[11px] text-[12px] font-medium inline-flex items-center gap-1.5 transition-all ${
                     active
                       ? 'bg-[#2C2C2E] text-white shadow-sm'
                       : 'text-white/55 hover:text-white'
@@ -192,19 +198,21 @@ export default function App() {
           </div>
         </div>
 
-        {/* Mobile Segmented Bar */}
-        <div className="md:hidden px-4 pb-3">
-          <div className="grid grid-cols-4 gap-1 apple-segmented">
+        {/* Mobile / Tablet Segmented Bar */}
+        <div className="lg:hidden px-4 pb-3 overflow-x-auto">
+          <div className="grid grid-cols-6 gap-1 apple-segmented min-w-[460px]">
             {[
               { id: 'overview', label: 'Resumen' },
               { id: 'terminal', label: 'Wall St.' },
               { id: 'funds', label: 'Fondos' },
+              { id: 'chat', label: 'Chat IA' },
+              { id: 'predictions', label: 'Predic.' },
               { id: 'portfolio', label: 'Portafolio' },
             ].map((tab) => (
               <button
                 key={tab.id}
                 onClick={() => setActiveTab(tab.id)}
-                className={`py-1.5 rounded-[10px] text-[12px] font-medium transition-all ${
+                className={`py-1.5 rounded-[10px] text-[11px] font-medium transition-all ${
                   activeTab === tab.id ? 'bg-[#2C2C2E] text-white' : 'text-white/55'
                 }`}
               >
@@ -239,6 +247,18 @@ export default function App() {
             onAddToPortfolio={handleAddFundToPortfolio}
           />
         )}
+        {activeTab === 'chat' && (
+          <CopilotChatTab
+            aiConfig={aiConfig}
+            onOpenSettings={() => setSettingsOpen(true)}
+          />
+        )}
+        {activeTab === 'predictions' && (
+          <PredictionsTab
+            aiConfig={aiConfig}
+            onOpenStock={handleOpenStock}
+          />
+        )}
         {activeTab === 'portfolio' && (
           <PortfolioTab
             prefill={portfolioPrefill}
@@ -247,6 +267,17 @@ export default function App() {
           />
         )}
       </main>
+
+      {/* Floating Quick-Ask AI Button when outside Chat tab */}
+      {activeTab !== 'chat' && (
+        <button
+          onClick={() => setActiveTab('chat')}
+          className="fixed bottom-6 right-6 z-40 px-4 py-3 rounded-full bg-[#0A84FF] hover:brightness-110 active:scale-95 text-white text-[13px] font-semibold shadow-2xl shadow-blue-950/60 border border-white/20 inline-flex items-center gap-2 transition-all"
+        >
+          <MessageSquare className="w-4 h-4" />
+          Consultar IA
+        </button>
+      )}
 
       {/* Minimal Apple Footer */}
       <footer className="border-t border-white/[0.06] py-6 px-6 text-center text-[11px] text-white/35">

@@ -1,0 +1,345 @@
+import re
+import json
+import math
+from datetime import datetime, timedelta
+from typing import Dict, Any, List, Optional
+from .market_service import yahoo_session, FEATURED_STOCKS
+from .funds_service import fetch_bank_funds
+from .wallstreet_engine import compute_dcf, compute_moat_scores, _call_provider_ai
+
+# Detect tickers mentioned in a user's free-form question
+KNOWN_ALIASES = {
+    "santander": "BSANTANDER.SN",
+    "bsantander": "BSANTANDER.SN",
+    "bice": "BICE.SN",
+    "bicecorp": "BICE.SN",
+    "banco de chile": "CHILE.SN",
+    "bci": "BCI.SN",
+    "itau": "ITAUCL.SN",
+    "sqm": "SQM-B.SN",
+    "copec": "COPEC.SN",
+    "falabella": "FALABELLA.SN",
+    "cencosud": "CENCOSUD.SN",
+    "latam": "LTM.SN",
+    "cmpc": "CMPC.SN",
+    "enel": "ENELAM.SN",
+    "parque arauco": "PARAUCO.SN",
+    "nvidia": "NVDA",
+    "apple": "AAPL",
+    "microsoft": "MSFT",
+    "google": "GOOGL",
+    "mercadolibre": "MELI",
+    "s&p": "SPY",
+}
+
+
+def extract_relevant_tickers(message: str, focused_ticker: Optional[str] = None) -> List[str]:
+    found: List[str] = []
+    if focused_ticker:
+        found.append(focused_ticker.strip().upper())
+
+    low = message.lower()
+    for alias, tk in KNOWN_ALIASES.items():
+        if alias in low and tk not in found:
+            found.append(tk)
+
+    # Explicit ticker tokens like BSANTANDER.SN, NVDA, SQM-B.SN
+    for m in re.findall(r"\b([A-Z]{2,12}(?:-[A-Z])?\.SN|[A-Z]{2,5})\b", message):
+        if m in ("USD", "CLP", "UF", "TPM", "ROE", "PER", "FCD", "DCF", "CMF", "TAC", "APV", "ETF", "IA", "AI", "API", "PDF", "PC", "EPS", "IPSA"):
+            continue
+        if m not in found:
+            found.append(m)
+
+    if not found:
+        found = ["BSANTANDER.SN", "BICE.SN"]
+    return found[:4]
+
+
+def find_matching_funds(message: str, limit: int = 8) -> List[Dict[str, Any]]:
+    funds = fetch_bank_funds()
+    low = message.lower()
+    wants_sant = "santander" in low
+    wants_bice = "bice" in low
+
+    pool = funds
+    if wants_sant and not wants_bice:
+        pool = [f for f in funds if f["bank"] == "Santander"]
+    elif wants_bice and not wants_sant:
+        pool = [f for f in funds if f["bank"] == "BICE"]
+
+    keywords = [w for w in re.findall(r"[a-záéíóúñ0-9]{3,}", low) if w not in ("como", "para", "sobre", "cual", "cuales", "donde", "quiero", "saber", "mejor", "mejores", "fondo", "fondos", "mutuo", "mutuos", "banco", "bancos", "santander", "bice", "accion", "acciones")]
+    scored = []
+    for f in pool:
+        hay = f"{f['name']} {f['assetClass']} {f['run']} {f['currency']}".lower()
+        score = sum(2 if kw in hay else 0 for kw in keywords)
+        if score > 0:
+            scored.append((score, f))
+    scored.sort(key=lambda x: x[0], reverse=True)
+    if scored:
+        return [x[1] for x in scored[:limit]]
+
+    # Default balanced sample from Santander & BICE
+    sant_sample = [f for f in funds if f["bank"] == "Santander"][:4]
+    bice_sample = [f for f in funds if f["bank"] == "BICE"][:4]
+    return sant_sample + bice_sample
+
+
+def run_copilot_chat(
+    message: str,
+    history: List[Dict[str, str]],
+    focused_ticker: Optional[str],
+    portfolio: List[Dict[str, Any]],
+    ai_provider: str,
+    ai_model: str,
+    ai_key: str,
+) -> Dict[str, Any]:
+    macro = yahoo_session.get_chile_macro()
+    tickers = extract_relevant_tickers(message, focused_ticker)
+    stocks_ctx = []
+    for tk in tickers:
+        try:
+            f = yahoo_session.get_fundamentals(tk)
+            dcf = compute_dcf(f)
+            moat = compute_moat_scores(f)
+            stocks_ctx.append({
+                "ticker": tk,
+                "name": f["name"],
+                "currency": f["currency"],
+                "price": f["quote"]["price"],
+                "changePct": f["quote"]["changePct"],
+                "return1YPct": f["quote"]["periodReturn1YPct"],
+                "trailingPE": f["valuation"]["trailingPE"],
+                "priceToBook": f["valuation"]["priceToBook"],
+                "roePct": f["financialHealth"]["returnOnEquityPct"],
+                "profitMarginsPct": f["financialHealth"]["profitMarginsPct"],
+                "dividendYieldPct": f["quote"]["dividendYieldPct"],
+                "moatScore": moat["overallScore"],
+                "dcfIntrinsic": dcf.get("intrinsicValue"),
+                "dcfVerdict": dcf.get("verdict"),
+                "dcfUpsidePct": dcf.get("upsidePct"),
+            })
+        except Exception:
+            continue
+
+    funds_ctx = []
+    if any(k in message.lower() for k in ["fondo", "mutuo", "ffmm", "tac", "money market", "renta fija", "balanceado", "run", "bice", "santander", "invertir", "ahorro"]):
+        funds_ctx = [
+            {
+                "bank": x["bank"],
+                "name": x["name"],
+                "run": x["run"],
+                "assetClass": x["assetClass"],
+                "currency": x["currency"],
+                "riskLevel": x["riskLevel"],
+                "typicalTacRange": f"{x['typicalTacMin']}%-{x['typicalTacMax']}%",
+                "liquidity": x["liquidity"],
+            }
+            for x in find_matching_funds(message, limit=10)
+        ]
+
+    context_payload = {
+        "chileMacroLive": {
+            "uf": macro.get("uf", {}).get("valor"),
+            "usdCLP": macro.get("dolar", {}).get("valor"),
+            "tpmPct": macro.get("tpm", {}).get("valor"),
+        },
+        "stocksLive": stocks_ctx,
+        "matchingFundsCMF": funds_ctx,
+        "userPortfolioLocal": portfolio[:15] if portfolio else [],
+    }
+
+    # If user has connected their BYOK AI key -> full conversational Wall Street advisor!
+    api_key = (ai_key or "").strip()
+    if api_key:
+        conv_lines = []
+        for turn in (history or [])[-8:]:
+            role = "Usuario" if turn.get("role") == "user" else "Consultor Aurea"
+            conv_lines.append(f"{role}: {turn.get('content', '')}")
+        conv_block = "\n".join(conv_lines)
+
+        prompt = (
+            "Eres el Consultor Financiero Sénior de Aurea Capital, especialista en mercado chileno (Banco Santander-Chile, Banco BICE, "
+            "Santander Asset Management, BICE Inversiones, Fondos Mutuos CMF, IPSA) y acciones de Wall Street.\n"
+            "Responde en español claro, directo, elegante y profesional con Markdown (tablas/viñetas cuando ayuden). "
+            "Usa OBLIGATORIAMENTE los datos reales en vivo entregados abajo y NO inventes precios ni cifras distintas.\n"
+            "Si el usuario pregunta por fondos mutuos, considera comisiones TAC, series (clásica vs digital/APV), liquidez y contexto UF/TPM.\n"
+            "Incluye una breve nota al final cuando corresponda recordando que es análisis informativo.\n\n"
+            f"DATOS EN VIVO DISPONIBLES:\n```json\n{json.dumps(context_payload, ensure_ascii=False)}\n```\n\n"
+            f"HISTORIAL RECIENTE:\n{conv_block}\n\n"
+            f"PREGUNTA ACTUAL DEL USUARIO:\n{message}"
+        )
+        provider_labels = {"gemini": "Google Gemini", "claude": "Anthropic Claude", "openai": "OpenAI"}
+        try:
+            reply = _call_provider_ai(ai_provider, ai_model, api_key, prompt)
+            return {
+                "reply": reply,
+                "mode": ai_provider,
+                "modelUsed": f"{provider_labels.get(ai_provider, ai_provider)} ({ai_model or 'auto'}) · BYOK Local",
+                "contextUsed": {"tickers": [s["ticker"] for s in stocks_ctx], "fundsCount": len(funds_ctx)},
+            }
+        except Exception as exc:
+            # Graceful fallback with live data summary + clear error hint
+            fallback = _build_quant_chat_reply(message, stocks_ctx, funds_ctx, macro)
+            return {
+                "reply": f"_Aviso: No se pudo conectar con {provider_labels.get(ai_provider, ai_provider)} (revisa tu API Key o cuota). Aquí tienes el resumen con datos en vivo:_\n\n{fallback}",
+                "mode": "quant",
+                "modelUsed": "Motor Cuantitativo en Vivo (Fallback)",
+                "error": str(exc),
+                "contextUsed": {"tickers": [s["ticker"] for s in stocks_ctx], "fundsCount": len(funds_ctx)},
+            }
+
+    # No API key connected -> still answer usefully with live data!
+    return {
+        "reply": _build_quant_chat_reply(message, stocks_ctx, funds_ctx, macro),
+        "mode": "quant",
+        "modelUsed": "Motor de Datos en Vivo (Conecta Gemini / Claude / OpenAI para conversación libre avanzada)",
+        "contextUsed": {"tickers": [s["ticker"] for s in stocks_ctx], "fundsCount": len(funds_ctx)},
+    }
+
+
+def _build_quant_chat_reply(message: str, stocks: List[Dict[str, Any]], funds: List[Dict[str, Any]], macro: Dict[str, Any]) -> str:
+    lines = ["### Respuesta con Datos en Vivo"]
+    lines.append(
+        f"**Macro Chile hoy:** UF `${macro.get('uf', {}).get('valor', 'N/D')}` · USD/CLP `${macro.get('dolar', {}).get('valor', 'N/D')}` · TPM `{macro.get('tpm', {}).get('valor', 'N/D')}%`."
+    )
+    if stocks:
+        lines.append("\n#### Acciones Relevantes Detectadas")
+        lines.append("| Ticker | Precio | 12M | P/E | ROE | Foso | Veredicto FCD |")
+        lines.append("| :--- | ---: | ---: | ---: | ---: | :---: | :--- |")
+        for s in stocks:
+            pe = f"{s['trailingPE']:.2f}x" if s.get("trailingPE") else "N/D"
+            roe = f"{s['roePct']:.2f}%" if s.get("roePct") is not None else "N/D"
+            r1y = f"{s['return1YPct']:+.2f}%" if s.get("return1YPct") is not None else "N/D"
+            lines.append(
+                f"| **{s['ticker']}** | {s['price']} {s['currency']} | {r1y} | {pe} | {roe} | {s['moatScore']}/10 | {s['dcfVerdict']} ({s.get('dcfUpsidePct')}%) |"
+            )
+    if funds:
+        lines.append("\n#### Fondos Mutuos CMF Relacionados (Santander / BICE)")
+        for fd in funds[:6]:
+            lines.append(
+                f"- **{fd['name']}** (`{fd['bank']}` · RUN `{fd['run']}`) — {fd['assetClass']} · Moneda `{fd['currency']}` · Riesgo `{fd['riskLevel']}/7` · TAC ref. `{fd['typicalTacRange']}`"
+            )
+    lines.append(
+        "\n_Tip: Conecta tu clave personal de **Gemini, Claude u OpenAI** en el botón **Conectar IA** arriba a la derecha (se guarda solo en tu navegador) para mantener conversaciones libres profundas sobre cualquier tesis, fondo o estrategia._"
+    )
+    return "\n".join(lines)
+
+
+def generate_monthly_prediction(
+    ticker: str,
+    horizon_days: int = 30,
+    backtest_mode: bool = False,
+    ai_provider: str = "gemini",
+    ai_model: str = "",
+    ai_key: str = "",
+) -> Dict[str, Any]:
+    """
+    Generates a structured 30-day stock prediction with clear target price, direction, confidence band,
+    and thesis so accuracy can be verified objectively later.
+    If backtest_mode=True, anchors the prediction 30 days ago using real historical data so the user can
+    immediately test the accuracy verification engine!
+    """
+    ticker = ticker.strip().upper()
+    f = yahoo_session.get_fundamentals(ticker)
+    dcf = compute_dcf(f)
+    moat = compute_moat_scores(f)
+    ch_6m = yahoo_session.get_chart(ticker, range_str="6mo", interval="1d")
+    series = ch_6m.get("series") or []
+
+    now_dt = datetime.utcnow()
+    if backtest_mode and len(series) >= 35:
+        anchor_pt = series[-22]  # ~1 trading month ago
+        start_price = float(anchor_pt["close"])
+        created_date = anchor_pt["date"]
+        target_date = series[-1]["date"]
+        recent_slice = series[:-21]
+    else:
+        start_price = float(f["quote"]["price"] or (series[-1]["close"] if series else 0))
+        created_date = now_dt.strftime("%Y-%m-%d")
+        target_date = (now_dt + timedelta(days=horizon_days)).strftime("%Y-%m-%d")
+        recent_slice = series
+
+    if start_price <= 0:
+        raise ValueError(f"Sin precio válido para {ticker}")
+
+    # Quantitative signals (Momentum 20d/60d + DCF Mean Reversion + Annualized Volatility -> 30d sigma)
+    closes = [p["close"] for p in recent_slice if p.get("close")]
+    mom_20d = ((closes[-1] - closes[-20]) / closes[-20]) * 100.0 if len(closes) >= 21 and closes[-20] > 0 else 0.0
+    mom_60d = ((closes[-1] - closes[-60]) / closes[-60]) * 100.0 if len(closes) >= 61 and closes[-60] > 0 else mom_20d
+
+    vol_ann = float(f["quote"].get("volatilityPct") or 22.0)
+    sigma_30d = vol_ann / math.sqrt(12.0)  # 1-month standard deviation %
+
+    dcf_upside = float(dcf.get("upsidePct") or 0.0)
+    # Blend: 45% DCF monthly convergence + 35% trend momentum + 20% quality/ROE drift
+    roe = float(f["financialHealth"].get("returnOnEquityPct") or 12.0)
+    monthly_dcf_pull = max(min(dcf_upside / 12.0, 4.5), -4.5)
+    monthly_mom_signal = max(min((mom_20d * 0.25 + mom_60d * 0.10), 4.0), -4.0)
+    quality_drift = 0.6 if roe >= 15 else (0.2 if roe >= 8 else -0.4)
+
+    expected_ret_pct = round(max(min(monthly_dcf_pull + monthly_mom_signal + quality_drift, 12.0), -12.0), 2)
+    direction = "ALCISTA" if expected_ret_pct >= 1.2 else ("BAJISTA" if expected_ret_pct <= -1.2 else "NEUTRAL")
+    target_price = round(start_price * (1.0 + expected_ret_pct / 100.0), 2)
+    range_low = round(start_price * (1.0 + (expected_ret_pct - sigma_30d * 0.85) / 100.0), 2)
+    range_high = round(start_price * (1.0 + (expected_ret_pct + sigma_30d * 0.85) / 100.0), 2)
+    confidence_pct = int(max(min(round(78 - sigma_30d * 1.4), 85), 48))
+
+    thesis = (
+        f"Señal cuantitativa 30D basada en momentum 20 días ({mom_20d:+.1f}%), convergencia FCD ({dcf.get('verdict')} {dcf_upside:+.1f}%), "
+        f"ROE de {roe:.1f}% y volatilidad mensual estimada de ±{sigma_30d:.1f}%."
+    )
+    engine_label = "Motor Cuantitativo"
+
+    # If user connected BYOK AI (and not pure historical backtest, or even with AI!), ask AI for structured monthly call
+    api_key = (ai_key or "").strip()
+    if api_key and not backtest_mode:
+        ai_prompt = (
+            f"Actúa como analista cuantitativo y estratega de Wall Street. Genera una PREDICCIÓN MENSUAL ({horizon_days} días) "
+            f"para {f['name']} ({ticker}) cuyo precio actual es {start_price} {f['currency']}.\n"
+            f"Datos reales: Retorno 12M={f['quote'].get('periodReturn1YPct')}%, Momentum 20D={mom_20d:.2f}%, "
+            f"P/E={f['valuation'].get('trailingPE')}, P/B={f['valuation'].get('priceToBook')}, ROE={roe}%, "
+            f"FCD={dcf.get('verdict')} ({dcf_upside}%), Foso={moat['overallScore']}/10, Volatilidad mensual ±{sigma_30d:.1f}%.\n\n"
+            "Responde EXCLUSIVAMENTE con un JSON válido (sin texto adicional) con estas claves exactas:\n"
+            '{"direction": "ALCISTA"|"NEUTRAL"|"BAJISTA", "expectedReturnPct": numero_entre_-12_y_12, "confidencePct": entero_50_a_90, "thesis": "2 frases concretas en español con el catalizador principal del mes"}'
+        )
+        try:
+            raw_ai = _call_provider_ai(ai_provider, ai_model, api_key, ai_prompt)
+            m_json = re.search(r"\{.*\}", raw_ai, re.S)
+            if m_json:
+                parsed = json.loads(m_json.group(0))
+                ai_dir = str(parsed.get("direction", direction)).upper()
+                if ai_dir in ("ALCISTA", "NEUTRAL", "BAJISTA"):
+                    direction = ai_dir
+                if parsed.get("expectedReturnPct") is not None:
+                    expected_ret_pct = round(max(min(float(parsed["expectedReturnPct"]), 15.0), -15.0), 2)
+                    target_price = round(start_price * (1.0 + expected_ret_pct / 100.0), 2)
+                    range_low = round(start_price * (1.0 + (expected_ret_pct - sigma_30d * 0.85) / 100.0), 2)
+                    range_high = round(start_price * (1.0 + (expected_ret_pct + sigma_30d * 0.85) / 100.0), 2)
+                if parsed.get("confidencePct") is not None:
+                    confidence_pct = int(max(min(int(parsed["confidencePct"]), 95), 40))
+                if parsed.get("thesis"):
+                    thesis = str(parsed["thesis"]).strip()
+                prov_name = {"gemini": "Gemini", "claude": "Claude", "openai": "OpenAI"}.get(ai_provider, ai_provider)
+                engine_label = f"{prov_name} ({ai_model or 'auto'})"
+        except Exception:
+            pass
+
+    return {
+        "id": f"{ticker}-{int(now_dt.timestamp() * 1000)}",
+        "ticker": ticker,
+        "name": f["name"],
+        "currency": f["currency"],
+        "createdDate": created_date,
+        "targetDate": target_date,
+        "horizonDays": horizon_days,
+        "startPrice": round(start_price, 2),
+        "targetPrice": target_price,
+        "expectedReturnPct": expected_ret_pct,
+        "rangeLow": range_low,
+        "rangeHigh": range_high,
+        "direction": direction,
+        "confidencePct": confidence_pct,
+        "thesis": thesis,
+        "engine": engine_label,
+        "isBacktest": backtest_mode,
+    }

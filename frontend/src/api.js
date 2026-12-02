@@ -3,6 +3,8 @@ const BASE = '/api'
 // Client-only localStorage keys (stored strictly on the user's own PC/device, NEVER on Vercel)
 const AI_STORAGE_KEY = 'aurea_byok_ai_config_v1'
 const PORTFOLIO_STORAGE_KEY = 'aurea_private_portfolio_v1'
+const PREDICTIONS_STORAGE_KEY = 'aurea_monthly_predictions_v1'
+const CHAT_STORAGE_KEY = 'aurea_copilot_chat_v1'
 
 export function getLocalAiConfig() {
   try {
@@ -47,6 +49,42 @@ export function saveLocalPortfolio(items) {
   localStorage.setItem(PORTFOLIO_STORAGE_KEY, JSON.stringify(items))
 }
 
+export function getLocalPredictions() {
+  try {
+    const raw = localStorage.getItem(PREDICTIONS_STORAGE_KEY)
+    return raw ? JSON.parse(raw) : []
+  } catch {
+    return []
+  }
+}
+
+export function saveLocalPredictions(items) {
+  localStorage.setItem(PREDICTIONS_STORAGE_KEY, JSON.stringify(items))
+}
+
+export function getLocalChat() {
+  try {
+    const raw = localStorage.getItem(CHAT_STORAGE_KEY)
+    return raw ? JSON.parse(raw) : []
+  } catch {
+    return []
+  }
+}
+
+export function saveLocalChat(items) {
+  localStorage.setItem(CHAT_STORAGE_KEY, JSON.stringify(items.slice(-30)))
+}
+
+function aiHeaders() {
+  const ai = getLocalAiConfig()
+  if (!ai.apiKey) return {}
+  return {
+    'X-AI-Provider': ai.provider,
+    'X-AI-Model': ai.model,
+    'X-AI-Key': ai.apiKey,
+  }
+}
+
 async function request(path, options = {}) {
   const res = await fetch(`${BASE}${path}`, {
     headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
@@ -76,16 +114,24 @@ export const api = {
     request(`/stocks/${encodeURIComponent(ticker)}/chart?range=${range}&interval=${interval}`),
   stockProfile: (ticker) => request(`/stocks/${encodeURIComponent(ticker)}/profile`),
   recalculateDcf: (payload) => request('/analysis/dcf', { method: 'POST', body: JSON.stringify(payload) }),
-  runAnalysis: (payload) => {
-    const ai = getLocalAiConfig()
-    const headers = {}
-    if (payload.use_ai && ai.apiKey) {
-      headers['X-AI-Provider'] = ai.provider
-      headers['X-AI-Model'] = ai.model
-      headers['X-AI-Key'] = ai.apiKey
-    }
-    return request('/analysis/run', { method: 'POST', headers, body: JSON.stringify(payload) })
-  },
+  runAnalysis: (payload) =>
+    request('/analysis/run', {
+      method: 'POST',
+      headers: payload.use_ai ? aiHeaders() : {},
+      body: JSON.stringify(payload),
+    }),
+  chat: (payload) =>
+    request('/chat', {
+      method: 'POST',
+      headers: aiHeaders(),
+      body: JSON.stringify(payload),
+    }),
+  generatePrediction: (payload) =>
+    request('/predictions/generate', {
+      method: 'POST',
+      headers: aiHeaders(),
+      body: JSON.stringify(payload),
+    }),
   listFunds: ({ bank = 'all', asset_class = 'all', q = '', refresh = false } = {}) => {
     const params = new URLSearchParams()
     if (bank && bank !== 'all') params.set('bank', bank)
