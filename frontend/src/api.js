@@ -132,6 +132,8 @@ export const api = {
       headers: aiHeaders(),
       body: JSON.stringify(payload),
     }),
+  communityPulse: () => request('/community/pulse'),
+  triggerCloudVerify: () => request('/cron/verify-predictions', { method: 'POST' }),
   listFunds: ({ bank = 'all', asset_class = 'all', q = '', refresh = false } = {}) => {
     const params = new URLSearchParams()
     if (bank && bank !== 'all') params.set('bank', bank)

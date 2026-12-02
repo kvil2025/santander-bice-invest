@@ -6,6 +6,7 @@ from typing import Dict, Any, List, Optional
 from .market_service import yahoo_session, FEATURED_STOCKS
 from .funds_service import fetch_bank_funds
 from .wallstreet_engine import compute_dcf, compute_moat_scores, _call_provider_ai
+from .supabase_service import supabase_client
 
 # Detect tickers mentioned in a user's free-form question
 KNOWN_ALIASES = {
@@ -148,6 +149,13 @@ def run_copilot_chat(
         "userPortfolioLocal": portfolio[:15] if portfolio else [],
     }
 
+    # Log anonymized collective interest (zero PII)
+    for s in stocks_ctx[:2]:
+        bk = "Santander" if "SANTANDER" in s["ticker"] or s["ticker"] == "BSAC" else ("BICE" if "BICE" in s["ticker"] else ("IPSA" if s["ticker"].endswith(".SN") else "Global"))
+        supabase_client.log_interest("chat_query", "stock", s["ticker"], s["name"], bk, "Consultor IA")
+    for fd in funds_ctx[:2]:
+        supabase_client.log_interest("chat_query", "fund", fd["run"], fd["name"], fd["bank"], fd["assetClass"])
+
     # If user has connected their BYOK AI key -> full conversational Wall Street advisor!
     api_key = (ai_key or "").strip()
     if api_key:
@@ -277,7 +285,18 @@ def generate_monthly_prediction(
     monthly_mom_signal = max(min((mom_20d * 0.25 + mom_60d * 0.10), 4.0), -4.0)
     quality_drift = 0.6 if roe >= 15 else (0.2 if roe >= 8 else -0.4)
 
-    expected_ret_pct = round(max(min(monthly_dcf_pull + monthly_mom_signal + quality_drift, 12.0), -12.0), 2)
+    # Self-feeding calibration memory from Supabase collective history
+    calibration = supabase_client.get_ticker_calibration(ticker)
+    cal_note = ""
+    bias_adjustment = 0.0
+    if calibration and (calibration.get("verified_count") or 0) >= 2:
+        hit_r = calibration.get("hit_rate_pct")
+        bias = float(calibration.get("avg_bias_pct") or 0.0)
+        vc = calibration.get("verified_count")
+        bias_adjustment = max(min(-0.35 * bias, 2.5), -2.5)
+        cal_note = f" Calibración colectiva ({vc} auditorías previas: asertividad {hit_r}%, sesgo {bias:+.1f}% → ajuste {bias_adjustment:+.2f}%)."
+
+    expected_ret_pct = round(max(min(monthly_dcf_pull + monthly_mom_signal + quality_drift + bias_adjustment, 12.0), -12.0), 2)
     direction = "ALCISTA" if expected_ret_pct >= 1.2 else ("BAJISTA" if expected_ret_pct <= -1.2 else "NEUTRAL")
     target_price = round(start_price * (1.0 + expected_ret_pct / 100.0), 2)
     range_low = round(start_price * (1.0 + (expected_ret_pct - sigma_30d * 0.85) / 100.0), 2)
@@ -286,19 +305,25 @@ def generate_monthly_prediction(
 
     thesis = (
         f"Señal cuantitativa 30D basada en momentum 20 días ({mom_20d:+.1f}%), convergencia FCD ({dcf.get('verdict')} {dcf_upside:+.1f}%), "
-        f"ROE de {roe:.1f}% y volatilidad mensual estimada de ±{sigma_30d:.1f}%."
+        f"ROE de {roe:.1f}% y volatilidad mensual estimada de ±{sigma_30d:.1f}%.{cal_note}"
     )
     engine_label = "Motor Cuantitativo"
+    used_provider = "quant"
 
-    # If user connected BYOK AI (and not pure historical backtest, or even with AI!), ask AI for structured monthly call
+    # If user connected BYOK AI (and not pure historical backtest), inject collective calibration memory!
     api_key = (ai_key or "").strip()
     if api_key and not backtest_mode:
+        cal_prompt_block = (
+            f"\nMEMORIA DE CALIBRACIÓN COLECTIVA ({ticker}): {cal_note}\nAjusta tu sesgo si históricamente el modelo sobreestimó o subestimó."
+            if cal_note
+            else ""
+        )
         ai_prompt = (
             f"Actúa como analista cuantitativo y estratega de Wall Street. Genera una PREDICCIÓN MENSUAL ({horizon_days} días) "
             f"para {f['name']} ({ticker}) cuyo precio actual es {start_price} {f['currency']}.\n"
             f"Datos reales: Retorno 12M={f['quote'].get('periodReturn1YPct')}%, Momentum 20D={mom_20d:.2f}%, "
             f"P/E={f['valuation'].get('trailingPE')}, P/B={f['valuation'].get('priceToBook')}, ROE={roe}%, "
-            f"FCD={dcf.get('verdict')} ({dcf_upside}%), Foso={moat['overallScore']}/10, Volatilidad mensual ±{sigma_30d:.1f}%.\n\n"
+            f"FCD={dcf.get('verdict')} ({dcf_upside}%), Foso={moat['overallScore']}/10, Volatilidad mensual ±{sigma_30d:.1f}%.{cal_prompt_block}\n\n"
             "Responde EXCLUSIVAMENTE con un JSON válido (sin texto adicional) con estas claves exactas:\n"
             '{"direction": "ALCISTA"|"NEUTRAL"|"BAJISTA", "expectedReturnPct": numero_entre_-12_y_12, "confidencePct": entero_50_a_90, "thesis": "2 frases concretas en español con el catalizador principal del mes"}'
         )
@@ -321,10 +346,11 @@ def generate_monthly_prediction(
                     thesis = str(parsed["thesis"]).strip()
                 prov_name = {"gemini": "Gemini", "claude": "Claude", "openai": "OpenAI"}.get(ai_provider, ai_provider)
                 engine_label = f"{prov_name} ({ai_model or 'auto'})"
+                used_provider = ai_provider
         except Exception:
             pass
 
-    return {
+    result = {
         "id": f"{ticker}-{int(now_dt.timestamp() * 1000)}",
         "ticker": ticker,
         "name": f["name"],
@@ -341,5 +367,26 @@ def generate_monthly_prediction(
         "confidencePct": confidence_pct,
         "thesis": thesis,
         "engine": engine_label,
+        "provider": used_provider,
         "isBacktest": backtest_mode,
+        "calibratedWithHistory": bool(cal_note),
+        "savedToCloud": False,
     }
+
+    # Persist anonymized prediction to Supabase collective ledger (if configured)
+    if supabase_client.enabled:
+        saved = supabase_client.record_prediction(result, provider=used_provider)
+        result["savedToCloud"] = saved
+        bk = "Santander" if "SANTANDER" in ticker or ticker == "BSAC" else ("BICE" if "BICE" in ticker else ("IPSA" if ticker.endswith(".SN") else "Global"))
+        supabase_client.log_interest("prediction", "stock", ticker, f["name"], bk, f"Predicción 30D ({direction})")
+        # If backtest, verify immediately against today's real closing price so accuracy stats update instantly
+        if saved and backtest_mode and series:
+            final_p = float(series[-1]["close"])
+            act_ret = ((final_p - start_price) / start_price) * 100.0
+            act_dir = "ALCISTA" if act_ret >= 1.0 else ("BAJISTA" if act_ret <= -1.0 else "NEUTRAL")
+            dir_hit = (direction == act_dir) or (direction == "ALCISTA" and act_ret > 0) or (direction == "BAJISTA" and act_ret < 0)
+            in_b = range_low <= final_p <= range_high
+            mape = abs((final_p - target_price) / final_p) * 100.0 if final_p > 0 else 0.0
+            supabase_client.mark_prediction_verified(result["id"], final_p, act_ret, dir_hit, in_b, mape)
+
+    return result

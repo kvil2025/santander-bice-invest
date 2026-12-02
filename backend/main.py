@@ -12,6 +12,7 @@ from services.wallstreet_engine import (
     run_wallstreet_analysis,
 )
 from services.copilot_service import run_copilot_chat, generate_monthly_prediction
+from services.supabase_service import supabase_client
 
 app = FastAPI(
     title="AUREA · Santander & BICE Intelligence API",
@@ -74,8 +75,9 @@ def health():
     return {
         "status": "ok",
         "service": "Aurea Capital · Santander & BICE",
-        "architecture": "stateless-byok",
+        "architecture": "stateless-byok+supabase-collective",
         "keyStorage": "client-browser-only",
+        "supabaseConnected": supabase_client.enabled,
     }
 
 
@@ -172,6 +174,8 @@ def stock_profile(ticker: str):
         peers = yahoo_session.get_peer_comparison(ticker)
         dcf = compute_dcf(fundamentals)
         moat = compute_moat_scores(fundamentals)
+        bk = "Santander" if "SANTANDER" in ticker.upper() or ticker.upper() == "BSAC" else ("BICE" if "BICE" in ticker.upper() else ("IPSA" if ticker.upper().endswith(".SN") else "Global"))
+        supabase_client.log_interest("stock_view", "stock", fundamentals["ticker"], fundamentals["name"], bk, fundamentals.get("sector", ""))
         return {
             "fundamentals": fundamentals,
             "peers": peers,
@@ -262,6 +266,7 @@ def evaluate_fund(req: FundEvalRequest):
     if not fund:
         raise HTTPException(status_code=404, detail="Fondo no encontrado en catálogo Santander/BICE")
     macro = yahoo_session.get_chile_macro()
+    supabase_client.log_interest("fund_eval", "fund", fund["run"], fund["name"], fund["bank"], fund["assetClass"])
     return evaluate_fund_institutional(
         fund=fund,
         macro=macro,
@@ -311,3 +316,52 @@ def create_prediction(
         )
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"Error generando predicción: {exc}")
+
+
+@app.get("/api/community/pulse")
+def community_pulse():
+    """Returns anonymized collective intelligence: AI model accuracy ranking, trending stocks/funds, and calibration memory."""
+    return supabase_client.get_community_pulse()
+
+
+@app.api_route("/api/cron/verify-predictions", methods=["GET", "POST"])
+def verify_due_predictions(authorization: Optional[str] = Header(default=None)):
+    """Daily Vercel Cron (or manual audit) that verifies all due predictions in Supabase against live Yahoo prices."""
+    import os
+    cron_secret = (os.environ.get("CRON_SECRET") or "").strip()
+    if cron_secret and authorization != f"Bearer {cron_secret}":
+        raise HTTPException(status_code=401, detail="Unauthorized cron call")
+
+    if not supabase_client.enabled:
+        return {"connected": False, "verified": 0, "message": "Supabase no configurado aún"}
+
+    due = supabase_client.list_open_due_predictions(include_all_open=False)
+    verified_count = 0
+    price_cache = {}
+    for row in due:
+        tk = row["ticker"]
+        if tk not in price_cache:
+            try:
+                ch = yahoo_session.get_chart(tk, range_str="5d", interval="1d")
+                price_cache[tk] = ch.get("price")
+            except Exception:
+                price_cache[tk] = None
+        cur_p = price_cache[tk]
+        if cur_p is None or not row.get("start_price"):
+            continue
+
+        start_p = float(row["start_price"])
+        target_p = float(row["target_price"])
+        act_ret = ((cur_p - start_p) / start_p) * 100.0
+        act_dir = "ALCISTA" if act_ret >= 1.0 else ("BAJISTA" if act_ret <= -1.0 else "NEUTRAL")
+        direction = row["direction"]
+        dir_hit = (direction == act_dir) or (direction == "ALCISTA" and act_ret > 0) or (direction == "BAJISTA" and act_ret < 0)
+        r_low = row.get("range_low")
+        r_high = row.get("range_high")
+        in_band = bool(r_low is not None and r_high is not None and float(r_low) <= cur_p <= float(r_high))
+        mape = abs((cur_p - target_p) / cur_p) * 100.0 if cur_p > 0 else 0.0
+
+        if supabase_client.mark_prediction_verified(row["id"], float(cur_p), act_ret, dir_hit, in_band, mape):
+            verified_count += 1
+
+    return {"connected": True, "checked": len(due), "verified": verified_count}
