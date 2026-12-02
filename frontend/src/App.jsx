@@ -1,0 +1,379 @@
+import React, { useState, useEffect } from 'react'
+import {
+  LayoutGrid,
+  LineChart,
+  Layers,
+  Briefcase,
+  SlidersHorizontal,
+  X,
+  Lock,
+  CheckCircle2,
+  Trash2,
+} from 'lucide-react'
+import { api, getLocalAiConfig, saveLocalAiConfig, clearLocalAiConfig } from './api'
+import OverviewTab from './components/OverviewTab'
+import WallStreetTerminal from './components/WallStreetTerminal'
+import MutualFundsTab from './components/MutualFundsTab'
+import PortfolioTab from './components/PortfolioTab'
+
+const PROVIDER_MODELS = {
+  gemini: [
+    { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash (Recomendado · Rápido)' },
+    { id: 'gemini-3-flash', label: 'Gemini 3 Flash (Nueva generación)' },
+    { id: 'gemini-3.1-pro', label: 'Gemini 3.1 Pro (Análisis profundo)' },
+  ],
+  claude: [
+    { id: 'claude-sonnet-4-20250514', label: 'Claude Sonnet 4 (Analista sénior)' },
+    { id: 'claude-3-7-sonnet-latest', label: 'Claude 3.7 Sonnet' },
+    { id: 'claude-3-5-haiku-latest', label: 'Claude 3.5 Haiku (Rápido)' },
+  ],
+  openai: [
+    { id: 'gpt-4o', label: 'GPT-4o (Completo)' },
+    { id: 'gpt-4o-mini', label: 'GPT-4o Mini (Económico)' },
+    { id: 'o3-mini', label: 'o3-mini (Razonamiento)' },
+  ],
+}
+
+export default function App() {
+  const [activeTab, setActiveTab] = useState('overview')
+  const [overview, setOverview] = useState(null)
+  const [loadingOverview, setLoadingOverview] = useState(true)
+
+  const [selectedTicker, setSelectedTicker] = useState('BSANTANDER.SN')
+  const [selectedModule, setSelectedModule] = useState(1)
+  const [selectedFundBank, setSelectedFundBank] = useState('all')
+  const [portfolioPrefill, setPortfolioPrefill] = useState(null)
+
+  // Client-side BYOK AI settings (stored ONLY in user's browser localStorage)
+  const [settingsOpen, setSettingsOpen] = useState(false)
+  const [aiConfig, setAiConfig] = useState(getLocalAiConfig)
+  const [providerInput, setProviderInput] = useState(aiConfig.provider)
+  const [modelInput, setModelInput] = useState(aiConfig.model)
+  const [apiKeyInput, setApiKeyInput] = useState('')
+
+  useEffect(() => {
+    ;(async () => {
+      try {
+        const ov = await api.overview()
+        setOverview(ov)
+      } catch {
+        // ignore
+      } finally {
+        setLoadingOverview(false)
+      }
+    })()
+  }, [])
+
+  const handleOpenStock = (ticker, moduleId = 1) => {
+    setSelectedTicker(ticker)
+    setSelectedModule(moduleId)
+    setActiveTab('terminal')
+  }
+
+  const handleOpenFunds = (bank = 'all') => {
+    setSelectedFundBank(bank)
+    setActiveTab('funds')
+  }
+
+  const handleAddFundToPortfolio = (prefillObj) => {
+    setPortfolioPrefill(prefillObj)
+    setActiveTab('portfolio')
+  }
+
+  const handleProviderChange = (prov) => {
+    setProviderInput(prov)
+    setModelInput(PROVIDER_MODELS[prov][0].id)
+  }
+
+  const handleSaveAi = (e) => {
+    e.preventDefault()
+    const next = {
+      provider: providerInput,
+      model: modelInput,
+      apiKey: apiKeyInput.trim() || aiConfig.apiKey,
+    }
+    saveLocalAiConfig(next)
+    setAiConfig(next)
+    setApiKeyInput('')
+    setSettingsOpen(false)
+  }
+
+  const handleClearAi = () => {
+    clearLocalAiConfig()
+    const clean = { provider: 'gemini', model: 'gemini-2.5-flash', apiKey: '' }
+    setAiConfig(clean)
+    setProviderInput('gemini')
+    setModelInput('gemini-2.5-flash')
+    setApiKeyInput('')
+  }
+
+  const macro = overview?.macro || {}
+  const aiConnected = Boolean(aiConfig.apiKey)
+  const providerName =
+    aiConfig.provider === 'claude' ? 'Claude' : aiConfig.provider === 'openai' ? 'OpenAI' : 'Gemini'
+
+  return (
+    <div className="min-h-screen flex flex-col">
+      {/* Apple Translucent Top Navigation */}
+      <header className="sticky top-0 z-30 bg-black/75 backdrop-blur-2xl border-b border-white/[0.08]">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
+          {/* Brand */}
+          <button
+            onClick={() => setActiveTab('overview')}
+            className="flex items-center gap-3 text-left group"
+          >
+            <div className="h-9 w-9 rounded-[11px] bg-gradient-to-b from-[#2C2C2E] to-[#141416] border border-white/15 flex items-center justify-center shadow-inner">
+              <span className="font-display font-bold text-[15px] tracking-tight text-white">A</span>
+            </div>
+            <div>
+              <div className="text-[15px] font-display font-semibold text-white tracking-tight leading-none">
+                Aurea Capital
+              </div>
+              <div className="text-[11px] text-white/45 mt-0.5">
+                Santander &amp; BICE Intelligence
+              </div>
+            </div>
+          </button>
+
+          {/* Apple Segmented Control Navigation */}
+          <nav className="hidden md:flex items-center apple-segmented">
+            {[
+              { id: 'overview', label: 'Resumen', icon: LayoutGrid },
+              { id: 'terminal', label: 'Wall Street (9)', icon: LineChart },
+              { id: 'funds', label: 'Fondos Mutuos', icon: Layers },
+              { id: 'portfolio', label: 'Portafolio', icon: Briefcase },
+            ].map((tab) => {
+              const Icon = tab.icon
+              const active = activeTab === tab.id
+              return (
+                <button
+                  key={tab.id}
+                  onClick={() => setActiveTab(tab.id)}
+                  className={`px-4 py-1.5 rounded-[11px] text-[13px] font-medium inline-flex items-center gap-1.5 transition-all ${
+                    active
+                      ? 'bg-[#2C2C2E] text-white shadow-sm'
+                      : 'text-white/55 hover:text-white'
+                  }`}
+                >
+                  <Icon className="w-3.5 h-3.5" />
+                  {tab.label}
+                </button>
+              )
+            })}
+          </nav>
+
+          {/* Macro Pills + Local BYOK AI Trigger */}
+          <div className="flex items-center gap-2.5">
+            <div className="hidden xl:flex items-center gap-3 px-3.5 py-1.5 rounded-full bg-white/[0.04] border border-white/[0.08] text-[11px] tabular-nums text-white/60">
+              <span>
+                UF <strong className="text-white font-medium">{macro?.uf?.valor ? `$${Number(macro.uf.valor).toLocaleString('es-CL')}` : '—'}</strong>
+              </span>
+              <span className="text-white/20">·</span>
+              <span>
+                USD <strong className="text-white font-medium">{macro?.dolar?.valor ? `$${Number(macro.dolar.valor).toLocaleString('es-CL')}` : '—'}</strong>
+              </span>
+              <span className="text-white/20">·</span>
+              <span>
+                TPM <strong className="text-[#64D2FF] font-medium">{macro?.tpm?.valor !== undefined ? `${macro.tpm.valor}%` : '—'}</strong>
+              </span>
+            </div>
+
+            <button
+              onClick={() => setSettingsOpen(true)}
+              className={`px-3.5 py-2 rounded-full text-[12px] font-medium inline-flex items-center gap-1.5 border transition-all ${
+                aiConnected
+                  ? 'bg-[#30D158]/12 border-[#30D158]/35 text-[#30D158]'
+                  : 'bg-white/[0.06] border-white/[0.11] text-white/85 hover:bg-white/[0.11]'
+              }`}
+            >
+              <SlidersHorizontal className="w-3.5 h-3.5" />
+              {aiConnected ? `${providerName} Local` : 'Conectar IA'}
+            </button>
+          </div>
+        </div>
+
+        {/* Mobile Segmented Bar */}
+        <div className="md:hidden px-4 pb-3">
+          <div className="grid grid-cols-4 gap-1 apple-segmented">
+            {[
+              { id: 'overview', label: 'Resumen' },
+              { id: 'terminal', label: 'Wall St.' },
+              { id: 'funds', label: 'Fondos' },
+              { id: 'portfolio', label: 'Portafolio' },
+            ].map((tab) => (
+              <button
+                key={tab.id}
+                onClick={() => setActiveTab(tab.id)}
+                className={`py-1.5 rounded-[10px] text-[12px] font-medium transition-all ${
+                  activeTab === tab.id ? 'bg-[#2C2C2E] text-white' : 'text-white/55'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
+        </div>
+      </header>
+
+      {/* Main Canvas */}
+      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 py-8">
+        {activeTab === 'overview' && (
+          <OverviewTab
+            overview={overview}
+            loading={loadingOverview}
+            onOpenStock={handleOpenStock}
+            onOpenFunds={handleOpenFunds}
+          />
+        )}
+        {activeTab === 'terminal' && (
+          <WallStreetTerminal
+            initialTicker={selectedTicker}
+            initialModule={selectedModule}
+            aiConfig={aiConfig}
+            onOpenSettings={() => setSettingsOpen(true)}
+          />
+        )}
+        {activeTab === 'funds' && (
+          <MutualFundsTab
+            initialBank={selectedFundBank}
+            onAddToPortfolio={handleAddFundToPortfolio}
+          />
+        )}
+        {activeTab === 'portfolio' && (
+          <PortfolioTab
+            prefill={portfolioPrefill}
+            onClearPrefill={() => setPortfolioPrefill(null)}
+            onOpenStock={handleOpenStock}
+          />
+        )}
+      </main>
+
+      {/* Minimal Apple Footer */}
+      <footer className="border-t border-white/[0.06] py-6 px-6 text-center text-[11px] text-white/35">
+        Aurea Capital · Datos públicos (Yahoo Finance, CMF Chile, Mindicador BCCh). Tus claves IA y tu portafolio se almacenan exclusivamente en tu navegador local (nunca en servidores externos). Uso informativo, no constituye asesoría financiera regulada.
+      </footer>
+
+      {/* Apple Sheet Modal: Private Client-Side BYOK AI Settings */}
+      {settingsOpen && (
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-md flex items-center justify-center p-4">
+          <div className="apple-glass max-w-md w-full p-6 space-y-5 animate-apple">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2.5">
+                <div className="h-8 w-8 rounded-xl bg-[#0A84FF]/15 border border-[#0A84FF]/30 flex items-center justify-center text-[#0A84FF]">
+                  <Lock className="w-4 h-4" />
+                </div>
+                <div>
+                  <h3 className="font-display font-semibold text-white text-[16px]">
+                    Motor de IA Privado (BYOK)
+                  </h3>
+                  <p className="text-[11px] text-white/50">Guardado únicamente en tu dispositivo</p>
+                </div>
+              </div>
+              <button
+                onClick={() => setSettingsOpen(false)}
+                className="h-8 w-8 rounded-full bg-white/[0.08] hover:bg-white/[0.14] flex items-center justify-center text-white/70"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-3.5 rounded-2xl bg-white/[0.04] border border-white/[0.07] text-[12px] text-white/70 leading-relaxed">
+              <strong className="text-white">Privacidad garantizada:</strong> tu API Key de{' '}
+              <strong className="text-white">Gemini, Claude u OpenAI</strong> se guarda{' '}
+              <strong className="text-[#30D158]">solo en el localStorage de tu navegador</strong> (en tu PC o teléfono). Jamás se guarda en Vercel ni en bases de datos compartidas.
+            </div>
+
+            {aiConnected && (
+              <div className="p-3 rounded-2xl bg-[#30D158]/10 border border-[#30D158]/25 text-[12px] text-[#30D158] flex items-center justify-between gap-2">
+                <span className="flex items-center gap-2">
+                  <CheckCircle2 className="w-4 h-4 shrink-0" />
+                  {providerName} conectado ({aiConfig.apiKey.slice(0, 6)}...{aiConfig.apiKey.slice(-4)})
+                </span>
+                <button
+                  type="button"
+                  onClick={handleClearAi}
+                  className="text-[#FF453A] hover:underline inline-flex items-center gap-1 text-[11px] font-medium"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  Borrar
+                </button>
+              </div>
+            )}
+
+            <form onSubmit={handleSaveAi} className="space-y-4 text-[13px]">
+              {/* Provider Segmented Selector */}
+              <div>
+                <label className="text-[12px] text-white/55 block mb-1.5">Proveedor de IA</label>
+                <div className="grid grid-cols-3 gap-1 apple-segmented">
+                  {[
+                    { id: 'gemini', label: 'Gemini' },
+                    { id: 'claude', label: 'Claude' },
+                    { id: 'openai', label: 'OpenAI' },
+                  ].map((p) => (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() => handleProviderChange(p.id)}
+                      className={`py-2 rounded-[10px] text-[12px] font-medium transition-all ${
+                        providerInput === p.id ? 'bg-[#2C2C2E] text-white shadow-sm' : 'text-white/55 hover:text-white'
+                      }`}
+                    >
+                      {p.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div>
+                <label className="text-[12px] text-white/55 block mb-1.5">Modelo</label>
+                <select
+                  value={modelInput}
+                  onChange={(e) => setModelInput(e.target.value)}
+                  className="w-full px-3.5 py-2.5 apple-input text-[13px] bg-[#1C1C1E]"
+                >
+                  {PROVIDER_MODELS[providerInput].map((m) => (
+                    <option key={m.id} value={m.id} className="bg-[#1C1C1E] text-white">
+                      {m.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="text-[12px] text-white/55 block mb-1.5">
+                  API Key ({providerInput === 'gemini' ? 'Google AI Studio' : providerInput === 'claude' ? 'Anthropic Console' : 'OpenAI Platform'})
+                </label>
+                <input
+                  type="password"
+                  value={apiKeyInput}
+                  onChange={(e) => setApiKeyInput(e.target.value)}
+                  placeholder={
+                    providerInput === 'gemini'
+                      ? 'AIzaSy...'
+                      : providerInput === 'claude'
+                      ? 'sk-ant-...'
+                      : 'sk-...'
+                  }
+                  className="w-full px-3.5 py-2.5 apple-input font-mono text-[13px]"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => setSettingsOpen(false)}
+                  className="px-4 py-2.5 apple-btn-secondary text-[13px]"
+                >
+                  Cancelar
+                </button>
+                <button type="submit" className="px-5 py-2.5 apple-btn-primary text-[13px]">
+                  Guardar en mi PC
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}
