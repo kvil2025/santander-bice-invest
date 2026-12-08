@@ -39,6 +39,8 @@ class AnalysisRequest(BaseModel):
     wacc_pct: Optional[float] = None
     growth_5y_pct: Optional[float] = None
     terminal_growth_pct: Optional[float] = None
+    prefetched_fundamentals: Optional[dict] = None
+    prefetched_peers: Optional[List[dict]] = None
 
 
 class DCFRequest(BaseModel):
@@ -228,8 +230,8 @@ def run_analysis(
     x_ai_key: Optional[str] = Header(default=""),
 ):
     try:
-        fundamentals = yahoo_session.get_fundamentals(req.ticker)
-        peers = yahoo_session.get_peer_comparison(req.ticker)
+        fundamentals = req.prefetched_fundamentals or yahoo_session.get_fundamentals(req.ticker)
+        peers = req.prefetched_peers if req.prefetched_peers is not None else yahoo_session.get_peer_comparison(req.ticker)
         dcf = compute_dcf(
             fundamentals,
             wacc_pct=req.wacc_pct,

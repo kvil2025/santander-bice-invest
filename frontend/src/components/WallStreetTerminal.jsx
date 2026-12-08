@@ -127,37 +127,43 @@ export default function WallStreetTerminal({
   }, [ticker, chartRange, loadStock])
 
   const cacheKeyFor = (modId) =>
-    `${ticker}:${modId}:${useAi && aiReady ? `${aiConfig.provider}:${aiConfig.model}` : 'quant'}`
+    `${ticker.toUpperCase()}:${modId}:${useAi && aiReady ? `${aiConfig.provider}:${aiConfig.model}` : 'quant'}`
 
   const runModule = useCallback(
     async (modId, force = false) => {
-      const key = cacheKeyFor(modId)
+      const tkUp = ticker.trim().toUpperCase()
+      const key = `${tkUp}:${modId}:${useAi && aiReady ? `${aiConfig.provider}:${aiConfig.model}` : 'quant'}`
       if (!force && analysesCache[key]) return
       setLoadingAnalysis(true)
+      setError('')
       try {
+        const hasMatchingProfile =
+          profile?.fundamentals?.ticker?.toUpperCase() === tkUp
         const res = await api.runAnalysis({
-          ticker,
+          ticker: tkUp,
           module_id: modId,
           use_ai: useAi && aiReady,
           wacc_pct: dcfWacc,
           growth_5y_pct: dcfGrowth,
           terminal_growth_pct: dcfTgr,
+          prefetched_fundamentals: hasMatchingProfile ? profile.fundamentals : null,
+          prefetched_peers: hasMatchingProfile ? profile.peers : null,
         })
         setAnalysesCache((prev) => ({ ...prev, [key]: res }))
       } catch (e) {
-        setError(e.message)
+        setError(`No se pudo cargar el Marco ${modId}: ${e.message}`)
       } finally {
         setLoadingAnalysis(false)
       }
     },
-    [ticker, useAi, aiReady, aiConfig, analysesCache, dcfWacc, dcfGrowth, dcfTgr]
+    [ticker, useAi, aiReady, aiConfig, analysesCache, dcfWacc, dcfGrowth, dcfTgr, profile]
   )
 
   useEffect(() => {
-    if (profile?.fundamentals?.ticker === ticker) {
+    if (!loadingProfile) {
       runModule(activeModule, false)
     }
-  }, [activeModule, ticker, profile, runModule])
+  }, [activeModule, ticker, loadingProfile, runModule])
 
   useEffect(() => {
     const q = searchText.trim()
@@ -562,14 +568,27 @@ export default function WallStreetTerminal({
             </div>
           )}
 
-          {loadingAnalysis ? (
+          {loadingAnalysis || (loadingProfile && !currentAnalysis) ? (
             <div className="py-16 flex flex-col items-center justify-center gap-3 text-white/50">
               <RefreshCw className="w-6 h-6 animate-spin text-[#0A84FF]" />
               <div className="text-[13px]">Ejecutando análisis #{activeModule} sobre {ticker}...</div>
             </div>
-          ) : (
+          ) : currentAnalysis?.markdown ? (
             <div className="mt-4">
-              <MarkdownRenderer content={currentAnalysis?.markdown} />
+              <MarkdownRenderer content={currentAnalysis.markdown} />
+            </div>
+          ) : (
+            <div className="py-14 flex flex-col items-center justify-center gap-3 text-center">
+              <div className="text-[13px] text-white/55">
+                No se cargó el contenido del Marco #{activeModule}. No necesitas IA para verlo (funciona con datos en vivo).
+              </div>
+              <button
+                onClick={() => runModule(activeModule, true)}
+                className="px-4 py-2 apple-btn-primary text-[12px] inline-flex items-center gap-1.5"
+              >
+                <RefreshCw className="w-3.5 h-3.5" />
+                Cargar Marco #{activeModule} ahora
+              </button>
             </div>
           )}
         </div>

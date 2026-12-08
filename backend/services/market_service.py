@@ -1,5 +1,6 @@
 import time
 import math
+from concurrent.futures import ThreadPoolExecutor
 import httpx
 from typing import Dict, Any, List, Optional
 
@@ -401,11 +402,11 @@ class YahooSession:
         ticker = ticker.strip().upper()
         peers = self._get_peers_list(ticker)[:4]
         tickers = [ticker] + [p for p in peers if p != ticker]
-        rows = []
-        for tk in tickers:
+
+        def fetch_one(tk: str) -> Optional[Dict[str, Any]]:
             try:
                 f = self.get_fundamentals(tk)
-                rows.append({
+                return {
                     "ticker": tk,
                     "name": f["name"],
                     "currency": f["currency"],
@@ -419,10 +420,15 @@ class YahooSession:
                     "profitMarginsPct": f["financialHealth"]["profitMarginsPct"],
                     "dividendYieldPct": f["quote"]["dividendYieldPct"],
                     "isTarget": tk == ticker,
-                })
+                }
             except Exception:
-                continue
-        return rows
+                return None
+
+        # Pre-warm crumb once before spawning parallel peer fetches
+        self._ensure_crumb()
+        with ThreadPoolExecutor(max_workers=min(5, len(tickers))) as pool:
+            results = list(pool.map(fetch_one, tickers))
+        return [r for r in results if r is not None]
 
     def search_tickers(self, query: str) -> List[Dict[str, Any]]:
         q = query.strip()
