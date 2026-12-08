@@ -6,18 +6,44 @@ const PORTFOLIO_STORAGE_KEY = 'aurea_private_portfolio_v1'
 const PREDICTIONS_STORAGE_KEY = 'aurea_monthly_predictions_v1'
 const CHAT_STORAGE_KEY = 'aurea_copilot_chat_v1'
 
+const LEGACY_MODEL_MAP = {
+  'gemini-2.0-flash': 'gemini-4-neon',
+  'gemini-2.5-flash': 'gemini-4-neon',
+  'gemini-2.5-pro': 'gemini-4-carbon',
+  'gemini-3-flash': 'gemini-3.8-flash',
+  'gemini-3.1-pro': 'gemini-4-carbon',
+  'gemini-4-argon': 'gemini-4-carbon',
+  'claude-sonnet-4-20250514': 'claude-sonnet-5-5',
+  'claude-sonnet-4-5': 'claude-sonnet-5-5',
+  'claude-sonnet-4-5-20250929': 'claude-sonnet-5-5',
+  'claude-opus-4-5': 'claude-opus-5-5',
+  'claude-3-7-sonnet-latest': 'claude-sonnet-5-5',
+  'claude-3-5-haiku-latest': 'claude-haiku-5-5',
+  'gpt-4o': 'gpt-6.2-sol',
+  'gpt-4o-mini': 'gpt-6-luna',
+  'o3-mini': 'gpt-6.2-astra',
+}
+
 export function getLocalAiConfig() {
   try {
     const raw = localStorage.getItem(AI_STORAGE_KEY)
-    if (!raw) return { provider: 'gemini', model: 'gemini-2.5-flash', apiKey: '' }
+    if (!raw) return { provider: 'gemini', model: 'gemini-4-neon', apiKey: '' }
     const parsed = JSON.parse(raw)
+    const provider = parsed.provider || 'gemini'
+    const defaultModel =
+      provider === 'claude' ? 'claude-sonnet-5-5' : provider === 'openai' ? 'gpt-6.2-sol' : 'gemini-4-neon'
+    const rawModel = parsed.model || defaultModel
+    const upgradedModel = LEGACY_MODEL_MAP[rawModel] || rawModel
+    if (upgradedModel !== rawModel) {
+      saveLocalAiConfig({ provider, model: upgradedModel, apiKey: parsed.apiKey || '' })
+    }
     return {
-      provider: parsed.provider || 'gemini',
-      model: parsed.model || 'gemini-2.5-flash',
+      provider,
+      model: upgradedModel,
       apiKey: parsed.apiKey || '',
     }
   } catch {
-    return { provider: 'gemini', model: 'gemini-2.5-flash', apiKey: '' }
+    return { provider: 'gemini', model: 'gemini-4-neon', apiKey: '' }
   }
 }
 
@@ -134,6 +160,11 @@ export const api = {
     }),
   communityPulse: () => request('/community/pulse'),
   triggerCloudVerify: () => request('/cron/verify-predictions', { method: 'POST' }),
+  testAiConnection: (provider, apiKey) =>
+    request('/ai/test', {
+      method: 'POST',
+      headers: { 'X-AI-Provider': provider, 'X-AI-Key': apiKey },
+    }),
   listFunds: ({ bank = 'all', asset_class = 'all', q = '', refresh = false } = {}) => {
     const params = new URLSearchParams()
     if (bank && bank !== 'all') params.set('bank', bank)

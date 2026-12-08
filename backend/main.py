@@ -1,4 +1,5 @@
 from typing import Optional, List
+import httpx
 from fastapi import FastAPI, HTTPException, Query, Header
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
@@ -7,9 +8,11 @@ from services.market_service import yahoo_session, FEATURED_STOCKS
 from services.funds_service import fetch_bank_funds, evaluate_fund_institutional
 from services.wallstreet_engine import (
     WALLSTREET_MODULES,
+    ACTIVE_MODELS_BY_PROVIDER,
     compute_dcf,
     compute_moat_scores,
     run_wallstreet_analysis,
+    test_and_list_provider_models,
 )
 from services.copilot_service import run_copilot_chat, generate_monthly_prediction
 from services.supabase_service import supabase_client
@@ -78,7 +81,24 @@ def health():
         "architecture": "stateless-byok+supabase-collective",
         "keyStorage": "client-browser-only",
         "supabaseConnected": supabase_client.enabled,
+        "activeModels": ACTIVE_MODELS_BY_PROVIDER,
     }
+
+
+@app.post("/api/ai/test")
+def test_ai_connection(
+    x_ai_provider: Optional[str] = Header(default="gemini"),
+    x_ai_key: Optional[str] = Header(default=""),
+):
+    """Validates a user's BYOK key against Gemini/Claude/OpenAI and returns live models accessible to that key."""
+    try:
+        return test_and_list_provider_models(x_ai_provider or "gemini", x_ai_key or "")
+    except httpx.HTTPStatusError as exc:
+        code = exc.response.status_code
+        detail = f"La API rechazó la clave (HTTP {code}). Verifica que sea válida y tenga saldo/permisos."
+        raise HTTPException(status_code=400, detail=detail)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"No se pudo verificar la clave: {exc}")
 
 
 @app.get("/api/macro")

@@ -687,55 +687,198 @@ El factor dirimente en los próximos 2 a 4 trimestres será si **{tk}** logra so
     }
 
 
-def _call_provider_ai(provider: str, model: str, api_key: str, prompt: str) -> str:
-    """Stateless per-request BYOK AI call (Gemini, Claude, or OpenAI). Key is never persisted or logged."""
+# Current active model lineups (verified Dec 2026) with automatic legacy migration
+ACTIVE_MODELS_BY_PROVIDER: Dict[str, List[str]] = {
+    "gemini": [
+        "gemini-4-neon",
+        "gemini-4-carbon",
+        "gemini-4-hydrogen",
+        "gemini-3.8-flash",
+        "gemini-3.5-flash-lite",
+    ],
+    "claude": [
+        "claude-sonnet-5-5",
+        "claude-opus-5-5",
+        "claude-fable-5-2",
+        "claude-haiku-5-5",
+    ],
+    "openai": [
+        "gpt-6.2-sol",
+        "gpt-6.2-astra",
+        "gpt-6.1-terra",
+        "gpt-6-luna",
+    ],
+}
+
+LEGACY_MODEL_UPGRADES: Dict[str, str] = {
+    # Legacy Gemini
+    "gemini-2.0-flash": "gemini-4-neon",
+    "gemini-2.5-flash": "gemini-4-neon",
+    "gemini-2.5-pro": "gemini-4-carbon",
+    "gemini-3-flash": "gemini-3.8-flash",
+    "gemini-3.1-pro": "gemini-4-carbon",
+    "gemini-4-argon": "gemini-4-carbon",
+    # Retired Claude
+    "claude-sonnet-4-20250514": "claude-sonnet-5-5",
+    "claude-sonnet-4-5": "claude-sonnet-5-5",
+    "claude-sonnet-4-5-20250929": "claude-sonnet-5-5",
+    "claude-opus-4-5": "claude-opus-5-5",
+    "claude-3-7-sonnet-latest": "claude-sonnet-5-5",
+    "claude-3-5-haiku-latest": "claude-haiku-5-5",
+    # Legacy OpenAI
+    "gpt-4o": "gpt-6.2-sol",
+    "gpt-4o-mini": "gpt-6-luna",
+    "o3-mini": "gpt-6.2-astra",
+}
+
+
+def _resolve_model_candidates(provider: str, requested_model: str) -> List[str]:
     provider = (provider or "gemini").strip().lower()
-    with httpx.Client(timeout=26.0) as client:
-        if provider == "claude":
-            target_model = model or "claude-sonnet-4-20250514"
-            r = client.post(
-                "https://api.anthropic.com/v1/messages",
-                headers={
-                    "x-api-key": api_key,
-                    "anthropic-version": "2023-06-01",
-                    "content-type": "application/json",
-                },
-                json={
-                    "model": target_model,
-                    "max_tokens": 2200,
-                    "messages": [{"role": "user", "content": prompt}],
-                },
+    req = (requested_model or "").strip()
+    upgraded = LEGACY_MODEL_UPGRADES.get(req, req)
+    candidates: List[str] = []
+    if upgraded:
+        candidates.append(upgraded)
+    for m in ACTIVE_MODELS_BY_PROVIDER.get(provider, []):
+        if m not in candidates:
+            candidates.append(m)
+    return candidates
+
+
+def test_and_list_provider_models(provider: str, api_key: str) -> Dict[str, Any]:
+    """Verifies a user's BYOK key live and returns the active models accessible to that account. Key is never stored."""
+    provider = (provider or "gemini").strip().lower()
+    key = (api_key or "").strip()
+    if not key:
+        raise ValueError("Ingresa tu API Key para verificarla.")
+
+    with httpx.Client(timeout=15.0) as client:
+        if provider == "gemini":
+            r = client.get(
+                "https://generativelanguage.googleapis.com/v1beta/models",
+                params={"key": key, "pageSize": 100},
             )
             r.raise_for_status()
-            blocks = r.json().get("content") or []
-            return "\n".join(b.get("text", "") for b in blocks if b.get("type") == "text").strip()
+            models = []
+            for item in r.json().get("models", []):
+                methods = item.get("supportedGenerationMethods") or []
+                name = (item.get("name") or "").replace("models/", "")
+                if "generateContent" in methods and name.startswith("gemini") and "embedding" not in name:
+                    models.append({
+                        "id": name,
+                        "label": item.get("displayName") or name,
+                    })
+            return {"ok": True, "provider": "gemini", "models": models[:20]}
+
+        if provider == "claude":
+            r = client.get(
+                "https://api.anthropic.com/v1/models",
+                headers={
+                    "x-api-key": key,
+                    "anthropic-version": "2023-06-01",
+                },
+                params={"limit": 50},
+            )
+            r.raise_for_status()
+            models = [
+                {"id": m["id"], "label": m.get("display_name") or m["id"]}
+                for m in r.json().get("data", [])
+                if m.get("id")
+            ]
+            return {"ok": True, "provider": "claude", "models": models[:20]}
 
         if provider == "openai":
-            target_model = model or "gpt-4o-mini"
-            r = client.post(
-                "https://api.openai.com/v1/chat/completions",
-                headers={
-                    "Authorization": f"Bearer {api_key}",
-                    "Content-Type": "application/json",
-                },
-                json={
-                    "model": target_model,
-                    "messages": [
-                        {"role": "system", "content": "Eres un analista institucional sénior de Wall Street. Responde en español claro y riguroso con Markdown."},
-                        {"role": "user", "content": prompt},
-                    ],
-                },
+            r = client.get(
+                "https://api.openai.com/v1/models",
+                headers={"Authorization": f"Bearer {key}"},
             )
             r.raise_for_status()
-            return (r.json()["choices"][0]["message"]["content"] or "").strip()
+            raw = [m["id"] for m in r.json().get("data", []) if m.get("id")]
+            chat_models = sorted(
+                [
+                    mid for mid in raw
+                    if any(mid.startswith(p) for p in ("gpt-6", "gpt-5", "gpt-4", "o4", "o3"))
+                    and not any(bad in mid for bad in ("realtime", "audio", "image", "transcribe", "tts", "search", "embedding"))
+                ],
+                reverse=True,
+            )
+            return {
+                "ok": True,
+                "provider": "openai",
+                "models": [{"id": mid, "label": mid} for mid in chat_models[:20]],
+            }
+
+        raise ValueError(f"Proveedor no soportado: {provider}")
+
+
+def _call_provider_ai(provider: str, model: str, api_key: str, prompt: str) -> str:
+    """Stateless per-request BYOK AI call (Gemini, Claude, or OpenAI) with automatic fallback across current active models."""
+    provider = (provider or "gemini").strip().lower()
+    candidates = _resolve_model_candidates(provider, model)
+
+    with httpx.Client(timeout=28.0) as client:
+        last_err = None
+
+        if provider == "claude":
+            for m in candidates:
+                try:
+                    r = client.post(
+                        "https://api.anthropic.com/v1/messages",
+                        headers={
+                            "x-api-key": api_key,
+                            "anthropic-version": "2023-06-01",
+                            "content-type": "application/json",
+                        },
+                        json={
+                            "model": m,
+                            "max_tokens": 2400,
+                            "messages": [{"role": "user", "content": prompt}],
+                        },
+                    )
+                    if r.status_code in (400, 404):
+                        last_err = f"{m}: {r.text[:180]}"
+                        continue
+                    r.raise_for_status()
+                    blocks = r.json().get("content") or []
+                    text = "\n".join(b.get("text", "") for b in blocks if b.get("type") == "text").strip()
+                    if text:
+                        return text
+                except Exception as exc:
+                    last_err = str(exc)
+                    continue
+            raise RuntimeError(last_err or "Sin respuesta de Claude")
+
+        if provider == "openai":
+            for m in candidates:
+                try:
+                    r = client.post(
+                        "https://api.openai.com/v1/chat/completions",
+                        headers={
+                            "Authorization": f"Bearer {api_key}",
+                            "Content-Type": "application/json",
+                        },
+                        json={
+                            "model": m,
+                            "messages": [
+                                {"role": "system", "content": "Eres un analista institucional sénior de Wall Street. Responde en español claro y riguroso con Markdown."},
+                                {"role": "user", "content": prompt},
+                            ],
+                        },
+                    )
+                    if r.status_code in (400, 404):
+                        last_err = f"{m}: {r.text[:180]}"
+                        continue
+                    r.raise_for_status()
+                    text = (r.json()["choices"][0]["message"]["content"] or "").strip()
+                    if text:
+                        return text
+                except Exception as exc:
+                    last_err = str(exc)
+                    continue
+            raise RuntimeError(last_err or "Sin respuesta de OpenAI")
 
         # Default: Google Gemini REST API
-        models_to_try = [model] if model else []
-        for fb in ["gemini-2.5-flash", "gemini-2.0-flash", "gemini-3-flash"]:
-            if fb not in models_to_try:
-                models_to_try.append(fb)
-        last_err = None
-        for m in models_to_try:
+        for m in candidates:
             try:
                 url = f"https://generativelanguage.googleapis.com/v1beta/models/{m}:generateContent"
                 r = client.post(
@@ -744,6 +887,9 @@ def _call_provider_ai(provider: str, model: str, api_key: str, prompt: str) -> s
                     headers={"Content-Type": "application/json"},
                     json={"contents": [{"parts": [{"text": prompt}]}]},
                 )
+                if r.status_code in (400, 404):
+                    last_err = f"{m}: {r.text[:180]}"
+                    continue
                 r.raise_for_status()
                 cands = r.json().get("candidates") or []
                 if cands:

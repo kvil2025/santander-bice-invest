@@ -22,19 +22,23 @@ import PredictionsTab from './components/PredictionsTab'
 
 const PROVIDER_MODELS = {
   gemini: [
-    { id: 'gemini-2.5-flash', label: 'Gemini 2.5 Flash (Recomendado · Rápido)' },
-    { id: 'gemini-3-flash', label: 'Gemini 3 Flash (Nueva generación)' },
-    { id: 'gemini-3.1-pro', label: 'Gemini 3.1 Pro (Análisis profundo)' },
+    { id: 'gemini-4-neon', label: 'Gemini 4 Neon (Recomendado · Rápido)' },
+    { id: 'gemini-4-carbon', label: 'Gemini 4 Carbon (Razonamiento profundo)' },
+    { id: 'gemini-4-hydrogen', label: 'Gemini 4 Hydrogen (Equilibrado)' },
+    { id: 'gemini-3.8-flash', label: 'Gemini 3.8 Flash (Estándar)' },
+    { id: 'gemini-3.5-flash-lite', label: 'Gemini 3.5 Flash Lite (Ultra rápido)' },
   ],
   claude: [
-    { id: 'claude-sonnet-4-20250514', label: 'Claude Sonnet 4 (Analista sénior)' },
-    { id: 'claude-3-7-sonnet-latest', label: 'Claude 3.7 Sonnet' },
-    { id: 'claude-3-5-haiku-latest', label: 'Claude 3.5 Haiku (Rápido)' },
+    { id: 'claude-sonnet-5-5', label: 'Claude Sonnet 5.5 (Recomendado · Equilibrado)' },
+    { id: 'claude-opus-5-5', label: 'Claude Opus 5.5 (Análisis institucional)' },
+    { id: 'claude-fable-5-2', label: 'Claude Fable 5.2 (Máximo razonamiento)' },
+    { id: 'claude-haiku-5-5', label: 'Claude Haiku 5.5 (Ultra rápido)' },
   ],
   openai: [
-    { id: 'gpt-4o', label: 'GPT-4o (Completo)' },
-    { id: 'gpt-4o-mini', label: 'GPT-4o Mini (Económico)' },
-    { id: 'o3-mini', label: 'o3-mini (Razonamiento)' },
+    { id: 'gpt-6.2-sol', label: 'GPT-6.2 Sol (Recomendado · Equilibrado)' },
+    { id: 'gpt-6.2-astra', label: 'GPT-6.2 Astra (Máximo razonamiento)' },
+    { id: 'gpt-6.1-terra', label: 'GPT-6.1 Terra (Rápido y preciso)' },
+    { id: 'gpt-6-luna', label: 'GPT-6 Luna (Económico)' },
   ],
 }
 
@@ -54,6 +58,9 @@ export default function App() {
   const [providerInput, setProviderInput] = useState(aiConfig.provider)
   const [modelInput, setModelInput] = useState(aiConfig.model)
   const [apiKeyInput, setApiKeyInput] = useState('')
+  const [liveModels, setLiveModels] = useState(null)
+  const [testingAi, setTestingAi] = useState(false)
+  const [testStatus, setTestStatus] = useState(null)
 
   useEffect(() => {
     ;(async () => {
@@ -87,6 +94,35 @@ export default function App() {
   const handleProviderChange = (prov) => {
     setProviderInput(prov)
     setModelInput(PROVIDER_MODELS[prov][0].id)
+    setLiveModels(null)
+    setTestStatus(null)
+  }
+
+  const handleTestAiKey = async () => {
+    const keyToTest = apiKeyInput.trim() || aiConfig.apiKey
+    if (!keyToTest) {
+      setTestStatus({ ok: false, msg: 'Pega primero tu API Key para probarla.' })
+      return
+    }
+    setTestingAi(true)
+    setTestStatus(null)
+    try {
+      const res = await api.testAiConnection(providerInput, keyToTest)
+      if (res.models?.length) {
+        setLiveModels(res.models)
+        if (!res.models.some((m) => m.id === modelInput)) {
+          setModelInput(res.models[0].id)
+        }
+      }
+      setTestStatus({
+        ok: true,
+        msg: `Conexión válida · ${res.models?.length || 0} modelos vigentes detectados en tu cuenta.`,
+      })
+    } catch (err) {
+      setTestStatus({ ok: false, msg: err.message })
+    } finally {
+      setTestingAi(false)
+    }
   }
 
   const handleSaveAi = (e) => {
@@ -99,16 +135,19 @@ export default function App() {
     saveLocalAiConfig(next)
     setAiConfig(next)
     setApiKeyInput('')
+    setTestStatus(null)
     setSettingsOpen(false)
   }
 
   const handleClearAi = () => {
     clearLocalAiConfig()
-    const clean = { provider: 'gemini', model: 'gemini-2.5-flash', apiKey: '' }
+    const clean = { provider: 'gemini', model: 'gemini-4-neon', apiKey: '' }
     setAiConfig(clean)
     setProviderInput('gemini')
-    setModelInput('gemini-2.5-flash')
+    setModelInput('gemini-4-neon')
     setApiKeyInput('')
+    setLiveModels(null)
+    setTestStatus(null)
   }
 
   const macro = overview?.macro || {}
@@ -356,19 +395,43 @@ export default function App() {
               </div>
 
               <div>
-                <label className="text-[12px] text-white/55 block mb-1.5">Modelo</label>
+                <div className="flex items-center justify-between mb-1.5">
+                  <label className="text-[12px] text-white/55">
+                    Modelo {liveModels ? '(detectados en tu cuenta)' : '(vigentes Dic 2026)'}
+                  </label>
+                  <button
+                    type="button"
+                    onClick={handleTestAiKey}
+                    disabled={testingAi}
+                    className="text-[11px] font-medium text-[#0A84FF] hover:underline disabled:opacity-50"
+                  >
+                    {testingAi ? 'Verificando...' : 'Probar clave y listar modelos'}
+                  </button>
+                </div>
                 <select
                   value={modelInput}
                   onChange={(e) => setModelInput(e.target.value)}
                   className="w-full px-3.5 py-2.5 apple-input text-[13px] bg-[#1C1C1E]"
                 >
-                  {PROVIDER_MODELS[providerInput].map((m) => (
+                  {(liveModels || PROVIDER_MODELS[providerInput]).map((m) => (
                     <option key={m.id} value={m.id} className="bg-[#1C1C1E] text-white">
                       {m.label}
                     </option>
                   ))}
                 </select>
               </div>
+
+              {testStatus && (
+                <div
+                  className={`p-3 rounded-xl text-[12px] border ${
+                    testStatus.ok
+                      ? 'bg-[#30D158]/10 border-[#30D158]/30 text-[#30D158]'
+                      : 'bg-[#FF453A]/10 border-[#FF453A]/30 text-[#FF453A]'
+                  }`}
+                >
+                  {testStatus.msg}
+                </div>
+              )}
 
               <div>
                 <label className="text-[12px] text-white/55 block mb-1.5">
