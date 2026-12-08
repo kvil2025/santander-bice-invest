@@ -158,28 +158,52 @@ export default function App() {
   return (
     <div className="min-h-screen flex flex-col">
       {/* Apple Translucent Top Navigation */}
-      <header className="sticky top-0 z-30 bg-black/75 backdrop-blur-2xl border-b border-white/[0.08]">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between gap-4">
+      <header className="sticky top-0 z-30 bg-black/80 backdrop-blur-2xl border-b border-white/[0.08]">
+        {/* Crisp single-line macro ribbon */}
+        <div className="border-b border-white/[0.05] bg-black/40 px-4 sm:px-6 py-1.5">
+          <div className="max-w-7xl mx-auto flex items-center justify-between gap-4 text-[11px] tabular-nums text-white/55">
+            <span className="inline-flex items-center gap-1.5">
+              <span className="h-1.5 w-1.5 rounded-full bg-[#30D158]" />
+              <span className="hidden sm:inline">Mercado en vivo · Chile &amp; Wall Street</span>
+              <span className="sm:hidden">En vivo</span>
+            </span>
+            <div className="flex items-center gap-3">
+              <span>
+                UF <strong className="text-white font-medium">{macro?.uf?.valor ? `$${Number(macro.uf.valor).toLocaleString('es-CL')}` : '—'}</strong>
+              </span>
+              <span className="text-white/20">·</span>
+              <span>
+                USD <strong className="text-white font-medium">{macro?.dolar?.valor ? `$${Number(macro.dolar.valor).toLocaleString('es-CL')}` : '—'}</strong>
+              </span>
+              <span className="text-white/20">·</span>
+              <span>
+                TPM <strong className="text-[#64D2FF] font-medium">{macro?.tpm?.valor !== undefined ? `${macro.tpm.valor}%` : '—'}</strong>
+              </span>
+            </div>
+          </div>
+        </div>
+
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 py-2.5 flex items-center justify-between gap-3">
           {/* Brand */}
           <button
             onClick={() => setActiveTab('overview')}
-            className="flex items-center gap-3 text-left group"
+            className="flex items-center gap-2.5 text-left shrink-0"
           >
             <div className="h-9 w-9 rounded-[11px] bg-gradient-to-b from-[#2C2C2E] to-[#141416] border border-white/15 flex items-center justify-center shadow-inner">
               <span className="font-display font-bold text-[15px] tracking-tight text-white">A</span>
             </div>
             <div>
-              <div className="text-[15px] font-display font-semibold text-white tracking-tight leading-none">
+              <div className="text-[15px] font-display font-semibold text-white tracking-tight leading-none whitespace-nowrap">
                 Aurea Capital
               </div>
-              <div className="text-[11px] text-white/45 mt-0.5">
-                Santander &amp; BICE Intelligence
+              <div className="text-[11px] text-white/45 mt-0.5 whitespace-nowrap">
+                Santander &amp; BICE
               </div>
             </div>
           </button>
 
           {/* Apple Segmented Control Navigation */}
-          <nav className="hidden lg:flex items-center apple-segmented">
+          <nav className="hidden lg:flex items-center apple-segmented shrink-0">
             {[
               { id: 'overview', label: 'Resumen', icon: LayoutGrid },
               { id: 'terminal', label: 'Wall St. (9)', icon: LineChart },
@@ -194,44 +218,30 @@ export default function App() {
                 <button
                   key={tab.id}
                   onClick={() => setActiveTab(tab.id)}
-                  className={`px-3 py-1.5 rounded-[11px] text-[12px] font-medium inline-flex items-center gap-1.5 transition-all ${
+                  className={`px-3 py-1.5 rounded-[11px] text-[12px] font-medium whitespace-nowrap inline-flex items-center gap-1.5 transition-all ${
                     active
                       ? 'bg-[#2C2C2E] text-white shadow-sm'
                       : 'text-white/55 hover:text-white'
                   }`}
                 >
-                  <Icon className="w-3.5 h-3.5" />
+                  <Icon className="w-3.5 h-3.5 shrink-0" />
                   {tab.label}
                 </button>
               )
             })}
           </nav>
 
-          {/* Macro Pills + Local BYOK AI Trigger */}
-          <div className="flex items-center gap-2.5">
-            <div className="hidden xl:flex items-center gap-3 px-3.5 py-1.5 rounded-full bg-white/[0.04] border border-white/[0.08] text-[11px] tabular-nums text-white/60">
-              <span>
-                UF <strong className="text-white font-medium">{macro?.uf?.valor ? `$${Number(macro.uf.valor).toLocaleString('es-CL')}` : '—'}</strong>
-              </span>
-              <span className="text-white/20">·</span>
-              <span>
-                USD <strong className="text-white font-medium">{macro?.dolar?.valor ? `$${Number(macro.dolar.valor).toLocaleString('es-CL')}` : '—'}</strong>
-              </span>
-              <span className="text-white/20">·</span>
-              <span>
-                TPM <strong className="text-[#64D2FF] font-medium">{macro?.tpm?.valor !== undefined ? `${macro.tpm.valor}%` : '—'}</strong>
-              </span>
-            </div>
-
+          {/* Local BYOK AI Trigger */}
+          <div className="flex items-center shrink-0">
             <button
               onClick={() => setSettingsOpen(true)}
-              className={`px-3.5 py-2 rounded-full text-[12px] font-medium inline-flex items-center gap-1.5 border transition-all ${
+              className={`px-3.5 py-2 rounded-full text-[12px] font-medium whitespace-nowrap inline-flex items-center gap-1.5 border transition-all ${
                 aiConnected
                   ? 'bg-[#30D158]/12 border-[#30D158]/35 text-[#30D158]'
                   : 'bg-white/[0.06] border-white/[0.11] text-white/85 hover:bg-white/[0.11]'
               }`}
             >
-              <SlidersHorizontal className="w-3.5 h-3.5" />
+              <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
               {aiConnected ? `${providerName} Local` : 'Conectar IA'}
             </button>
           </div>
@@ -319,7 +329,7 @@ export default function App() {
       )}
 
       {/* Minimal Apple Footer */}
-      <footer className="border-t border-white/[0.06] py-6 px-6 text-center text-[11px] text-white/35">
+      <footer className="border-t border-white/[0.06] pt-6 pb-20 sm:pb-8 px-6 text-center text-[11px] text-white/35">
         Aurea Capital · Datos públicos (Yahoo Finance, CMF Chile, Mindicador BCCh). Tus claves IA y tu portafolio se almacenan exclusivamente en tu navegador local (nunca en servidores externos). Uso informativo, no constituye asesoría financiera regulada.
       </footer>
 

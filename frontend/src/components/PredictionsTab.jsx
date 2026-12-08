@@ -39,9 +39,10 @@ export default function PredictionsTab({ aiConfig, onOpenStock }) {
   const [predictions, setPredictions] = useState(getLocalPredictions)
   const [livePrices, setLivePrices] = useState({})
   const [tickerInput, setTickerInput] = useState('BSANTANDER.SN')
-  const [generating, setGenerating] = useState(false)
+  const [generatingMode, setGeneratingMode] = useState(null) // 'single' | 'pack' | 'backtest' | null
   const [verifying, setVerifying] = useState(false)
   const [error, setError] = useState('')
+  const generating = generatingMode !== null
 
   // Supabase collective pulse state
   const [pulse, setPulse] = useState(null)
@@ -87,7 +88,7 @@ export default function PredictionsTab({ aiConfig, onOpenStock }) {
   const handleGenerateOne = async (tk = tickerInput, backtest = false) => {
     const clean = tk.trim().toUpperCase()
     if (!clean) return
-    setGenerating(true)
+    setGeneratingMode('single')
     setError('')
     try {
       const pred = await api.generatePrediction({
@@ -103,12 +104,12 @@ export default function PredictionsTab({ aiConfig, onOpenStock }) {
     } catch (e) {
       setError(e.message)
     } finally {
-      setGenerating(false)
+      setGeneratingMode(null)
     }
   }
 
   const handleGeneratePack = async (backtest = false) => {
-    setGenerating(true)
+    setGeneratingMode(backtest ? 'backtest' : 'pack')
     setError('')
     try {
       const created = []
@@ -130,7 +131,7 @@ export default function PredictionsTab({ aiConfig, onOpenStock }) {
       await verifyAll(updated)
       loadPulse()
     } finally {
-      setGenerating(false)
+      setGeneratingMode(null)
     }
   }
 
@@ -281,7 +282,7 @@ export default function PredictionsTab({ aiConfig, onOpenStock }) {
                   className="px-4 py-2.5 apple-btn-primary text-[12px] inline-flex items-center gap-1.5 disabled:opacity-40"
                 >
                   <Sparkles className="w-3.5 h-3.5" />
-                  {generating ? 'Generando...' : 'Generar Pack Mensual (Bancos + IPSA)'}
+                  {generatingMode === 'pack' ? 'Generando Pack...' : 'Generar Pack Mensual (Bancos + IPSA)'}
                 </button>
                 <button
                   onClick={() => handleGeneratePack(true)}
@@ -289,7 +290,7 @@ export default function PredictionsTab({ aiConfig, onOpenStock }) {
                   className="px-4 py-2.5 apple-btn-secondary text-[12px] inline-flex items-center gap-1.5 disabled:opacity-40"
                 >
                   <History className="w-3.5 h-3.5 text-[#FF9F0A]" />
-                  Backtest 30D (Probar Ahora)
+                  {generatingMode === 'backtest' ? 'Ejecutando Backtest...' : 'Backtest 30D (Probar Ahora)'}
                 </button>
               </div>
             </div>

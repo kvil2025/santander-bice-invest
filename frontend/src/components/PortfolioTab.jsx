@@ -24,6 +24,7 @@ export default function PortfolioTab({ prefill = null, onClearPrefill, onOpenSto
 
   useEffect(() => {
     if (prefill) {
+      const isFund = prefill.asset_type === 'fondo_mutuo'
       setForm((prev) => ({
         ...prev,
         bank: prefill.bank || prev.bank,
@@ -31,6 +32,8 @@ export default function PortfolioTab({ prefill = null, onClearPrefill, onOpenSto
         symbol_or_run: prefill.symbol_or_run || prev.symbol_or_run,
         name: prefill.name || prev.name,
         currency: prefill.currency || prev.currency,
+        quantity: isFund ? 100 : prev.quantity,
+        avg_cost: isFund ? (prefill.currency === 'USD' ? 100 : 10000) : prev.avg_cost,
       }))
       onClearPrefill?.()
     }
@@ -139,7 +142,9 @@ export default function PortfolioTab({ prefill = null, onClearPrefill, onOpenSto
           <div className="mt-1.5 text-[28px] font-display font-bold text-white/85 tabular-nums">
             ${Math.round(totalCostCLP).toLocaleString('es-CL')} <span className="text-[14px] text-white/50">CLP</span>
           </div>
-          <div className="mt-1 text-[11px] text-white/40">{enriched.length} posiciones</div>
+          <div className="mt-1 text-[11px] text-white/40">
+            {enriched.length} {enriched.length === 1 ? 'posición' : 'posiciones'}
+          </div>
         </div>
         <div className="apple-glass p-6">
           <div className="text-[12px] text-white/45">Resultado (P&amp;L)</div>
@@ -347,17 +352,25 @@ export default function PortfolioTab({ prefill = null, onClearPrefill, onOpenSto
 
           {byBank.length > 0 && (
             <div className="apple-glass p-6 flex flex-col sm:flex-row items-center gap-6">
-              <div className="h-44 w-44 shrink-0">
-                <ResponsiveContainer width="100%" height="100%">
-                  <PieChart>
-                    <Pie data={byBank} dataKey="value" nameKey="name" innerRadius={46} outerRadius={72} paddingAngle={4}>
-                      {byBank.map((entry, idx) => (
-                        <Cell key={entry.name} fill={PIE_COLORS[idx % PIE_COLORS.length]} />
-                      ))}
-                    </Pie>
-                    <Tooltip formatter={(val) => `$${Number(val).toLocaleString('es-CL')} CLP`} />
-                  </PieChart>
-                </ResponsiveContainer>
+              <div className="h-44 w-44 shrink-0 flex items-center justify-center">
+                <PieChart width={176} height={176}>
+                  <Pie
+                    data={byBank}
+                    dataKey="value"
+                    nameKey="name"
+                    cx={88}
+                    cy={88}
+                    innerRadius={46}
+                    outerRadius={74}
+                    paddingAngle={byBank.length > 1 ? 4 : 0}
+                    isAnimationActive={false}
+                  >
+                    {byBank.map((entry, idx) => (
+                      <Cell key={entry.name} fill={PIE_COLORS[idx % PIE_COLORS.length]} stroke="none" />
+                    ))}
+                  </Pie>
+                  <Tooltip formatter={(val) => `$${Number(val).toLocaleString('es-CL')} CLP`} />
+                </PieChart>
               </div>
               <div className="space-y-2.5 flex-1">
                 <h4 className="font-display font-semibold text-white text-[15px]">Distribución por Banco</h4>

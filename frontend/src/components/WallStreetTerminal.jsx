@@ -321,7 +321,7 @@ export default function WallStreetTerminal({
                 onClick={() => setTicker(qt.ticker)}
                 className={`px-3 py-1.5 rounded-full text-[12px] font-medium inline-flex items-center gap-1.5 border transition-all ${
                   selected
-                    ? 'bg-white text-black border-white'
+                    ? 'bg-[#0A84FF] text-white border-[#0A84FF] shadow-sm'
                     : 'bg-white/[0.04] border-white/[0.08] text-white/75 hover:bg-white/[0.09] hover:text-white'
                 }`}
               >
@@ -514,11 +514,11 @@ export default function WallStreetTerminal({
                 onClick={() => setActiveModule(m.id)}
                 className={`px-2.5 py-2.5 rounded-[14px] text-center transition-all ${
                   active
-                    ? 'bg-white text-black shadow-sm'
+                    ? 'bg-[#0A84FF] text-white shadow-sm'
                     : 'text-white/60 hover:text-white hover:bg-white/[0.06]'
                 }`}
               >
-                <div className={`text-[10px] font-mono font-semibold ${active ? 'text-[#0A84FF]' : 'text-white/40'}`}>
+                <div className={`text-[10px] font-mono font-semibold ${active ? 'text-white/90' : 'text-white/40'}`}>
                   0{m.id}
                 </div>
                 <div className="text-[12px] font-medium truncate mt-0.5">{m.short}</div>
@@ -692,13 +692,24 @@ export default function WallStreetTerminal({
                 </h4>
                 <span className="text-[13px] font-semibold text-[#FF9F0A] tabular-nums">{moat.overallScore}/10</span>
               </div>
-              <div className="h-52 w-full">
+              <div className="h-56 w-full">
                 <ResponsiveContainer width="100%" height="100%">
-                  <RadarChart data={moat.pillars}>
+                  <RadarChart
+                    outerRadius="64%"
+                    data={moat.pillars.map((p) => ({
+                      ...p,
+                      shortLabel: p.pillar
+                        .replace('Fortaleza de Marca', 'Marca')
+                        .replace('Efectos de Red', 'Efecto Red')
+                        .replace('Costos de Cambio', 'Costos Cambio')
+                        .replace('Ventaja de Costos', 'Escala')
+                        .replace('Tecnología / Patentes', 'Tecnología'),
+                    }))}
+                  >
                     <PolarGrid stroke="rgba(255,255,255,0.12)" />
-                    <PolarAngleAxis dataKey="pillar" tick={{ fill: 'rgba(235,235,245,0.65)', fontSize: 10 }} />
+                    <PolarAngleAxis dataKey="shortLabel" tick={{ fill: 'rgba(235,235,245,0.75)', fontSize: 11 }} />
                     <PolarRadiusAxis domain={[0, 10]} tick={false} axisLine={false} />
-                    <Radar dataKey="score" stroke="#FF9F0A" fill="#FF9F0A" fillOpacity={0.28} />
+                    <Radar dataKey="score" stroke="#FF9F0A" fill="#FF9F0A" fillOpacity={0.3} isAnimationActive={false} />
                   </RadarChart>
                 </ResponsiveContainer>
               </div>
