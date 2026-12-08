@@ -200,7 +200,8 @@ export function fmtCompact(val, currency = '') {
 
 export function fmtPct(val, withSign = false) {
   if (val === null || val === undefined || Number.isNaN(Number(val))) return 'N/D'
-  const num = Number(val)
+  let num = Number(val)
+  if (Math.abs(num) < 0.005) num = 0
   const sign = withSign && num > 0 ? '+' : ''
   return `${sign}${num.toFixed(2)}%`
 }

@@ -512,7 +512,7 @@ export default function PredictionsTab({ aiConfig, onOpenStock }) {
                       <div className="apple-tile p-2.5">
                         <div className="text-[10px] text-white/40">Rango 30D · Error</div>
                         <div className="font-semibold text-white/85 tabular-nums mt-0.5">
-                          {p.rangeLow}–{p.rangeHigh}{' '}
+                          {Number(p.rangeLow || 0).toLocaleString('es-CL')}–{Number(p.rangeHigh || 0).toLocaleString('es-CL')}{' '}
                           <span className="text-[#FF9F0A]">{p.errorPct !== null ? `(±${p.errorPct.toFixed(1)}%)` : ''}</span>
                         </div>
                       </div>

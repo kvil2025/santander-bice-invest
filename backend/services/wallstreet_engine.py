@@ -201,18 +201,28 @@ def compute_dcf(
     """
     price = fundamentals["quote"].get("price") or 0.0
     currency = fundamentals.get("currency") or "USD"
+    fin_currency = fundamentals.get("financialCurrency") or currency
+    fx_to_quote = float(fundamentals.get("fxToQuote") or 1.0)
     sector = (fundamentals.get("sector") or "").lower()
     is_bank = any(k in sector for k in ["financial", "banca", "bank"]) or fundamentals["ticker"] in ("BSANTANDER.SN", "BICE.SN", "CHILE.SN", "BCI.SN", "ITAUCL.SN", "BSAC", "SAN")
     is_chile = currency == "CLP" or fundamentals["ticker"].endswith(".SN")
 
-    # Defaults grounded in macro reality (Chile CLP discount rate ~10.5-11.5% vs US USD ~9.0-9.5%)
+    # Defaults grounded in macro reality (Chile CLP discount rate ~11.2% vs US USD ~9.5%)
     default_wacc = 11.2 if is_chile else 9.5
     default_tgr = 3.5 if is_chile else 2.5
 
     rev_g = fundamentals["financialHealth"].get("revenueGrowthPct")
     earn_g = fundamentals["financialHealth"].get("earningsGrowthPct")
-    base_g = rev_g if rev_g is not None else (earn_g if earn_g is not None else (7.5 if is_chile else 9.0))
-    default_g5 = max(min(float(base_g), 18.0), 3.0)
+    roe_val = fundamentals["financialHealth"].get("returnOnEquityPct")
+    if is_bank and roe_val and roe_val > 0:
+        # Sustainable bank growth anchored to ROE * ~45% retention (avoids M&A revenue distortion or negative YoY dips)
+        sustainable_g = max(min(float(roe_val) * 0.45, 11.5), default_tgr + 1.5)
+        raw_blend = rev_g if rev_g is not None else sustainable_g
+        base_g = 0.70 * sustainable_g + 0.30 * max(min(float(raw_blend), 14.0), default_tgr + 0.5)
+    else:
+        base_g = rev_g if rev_g is not None else (earn_g if earn_g is not None else (7.5 if is_chile else 9.5))
+    # Explicit 5Y growth must never start below terminal perpetual growth by default
+    default_g5 = round(max(min(float(base_g), 18.0), default_tgr + 1.0), 2)
 
     wacc = (wacc_pct if wacc_pct is not None else default_wacc) / 100.0
     g5 = (growth_5y_pct if growth_5y_pct is not None else default_g5) / 100.0
@@ -225,7 +235,7 @@ def compute_dcf(
     if not shares and mkt_cap and price > 0:
         shares = mkt_cap / price
 
-    # Base cash flow per share (with Wall Street split-anomaly sanity guard for Yahoo Chilean .SN data)
+    # Base cash flow per share (with FX normalization USD->CLP for Chilean exporters AND split-anomaly sanity guard)
     trailing_eps = fundamentals["valuation"].get("trailingEps")
     trailing_pe = fundamentals["valuation"].get("trailingPE")
     pb_ratio = fundamentals["valuation"].get("priceToBook")
@@ -239,6 +249,8 @@ def compute_dcf(
                 break
 
     methodology = "Modelo de Flujo de Caja Descontado al Accionista (FCFE / Retorno Normalizado Bancario)" if is_bank else "Flujo de Caja Libre Descontado (DCF 5 Años + Valor Terminal Gordon)"
+    if fin_currency != currency and fx_to_quote != 1.0:
+        methodology += f" [Convertido {fin_currency}→{currency}]"
 
     # Detect unadjusted stock-split EPS artifacts (e.g., PE < 2.5 when PB & ROE imply normal PE)
     split_anomaly = bool(trailing_pe is not None and trailing_pe < 2.5 and price > 0)
@@ -249,15 +261,28 @@ def compute_dcf(
             implied_eps_from_pb_roe = price / implied_pe
 
     cf_per_share = None
+    implied_eps_from_pe = (price / trailing_pe) if (trailing_pe and 3.0 <= trailing_pe <= 80.0 and price > 0) else None
+
     if split_anomaly and implied_eps_from_pb_roe:
         cf_per_share = implied_eps_from_pb_roe * (0.90 if is_bank else 0.95)
-        methodology += " [EPS normalizado vía P/B & ROE por ajuste de split]"
+        methodology += " [EPS normalizado vía P/B & ROE]"
     elif not is_bank and fcf and shares and fcf > 0:
-        cf_per_share = fcf / shares
+        raw_fcf_ps = (fcf / shares) * fx_to_quote
+        # Guard against dual-class share-count distortion (e.g. SQM-B.SN) or one-off FCF spikes
+        if implied_eps_from_pe and (raw_fcf_ps > implied_eps_from_pe * 1.8 or raw_fcf_ps < implied_eps_from_pe * 0.25):
+            cf_per_share = implied_eps_from_pe * 0.92
+            methodology += " [Normalizado por EPS ante estructura multi-serie/ciclo]"
+        else:
+            cf_per_share = raw_fcf_ps
     elif trailing_eps and trailing_eps > 0 and not split_anomaly:
-        cf_per_share = trailing_eps * (0.90 if is_bank else 0.95)
+        eps_val = trailing_eps
+        if fx_to_quote > 100 and implied_eps_from_pe and abs(eps_val - implied_eps_from_pe) > implied_eps_from_pe * 0.5:
+            eps_val = implied_eps_from_pe
+        cf_per_share = eps_val * (0.90 if is_bank else 0.95)
+    elif implied_eps_from_pe:
+        cf_per_share = implied_eps_from_pe * 0.90
     elif net_inc and shares and net_inc > 0:
-        cf_per_share = (net_inc / shares) * 0.90
+        cf_per_share = (net_inc / shares) * fx_to_quote * 0.90
     elif price > 0:
         pe = trailing_pe if (trailing_pe and trailing_pe >= 2.5) else (12.0 if is_bank else 18.0)
         cf_per_share = (price / max(pe, 4.0)) * 0.90
@@ -278,9 +303,8 @@ def compute_dcf(
     pv_sum = 0.0
     cf_t = cf_per_share
     for yr in range(1, 6):
-        # Slight fade toward terminal growth in years 4-5
         g_yr = g5 if yr <= 3 else (g5 * 0.75 + tgr * 0.25)
-        cf_t = cf_t * (1.0 + g_yr)
+        cf_t = max(cf_t * (1.0 + g_yr), 0.01)
         pv = cf_t / ((1.0 + wacc) ** yr)
         pv_sum += pv
         projections.append({
@@ -293,20 +317,21 @@ def compute_dcf(
     pv_terminal = terminal_val / ((1.0 + wacc) ** 5)
     intrinsic = pv_sum + pv_terminal
 
-    # Bear / Base / Bull sensitivity
+    # Bear / Base / Bull sensitivity (strictly monotonic: bear <= base <= bull even if user sets negative growth!)
     def quick_val(w_adj: float, g_adj: float) -> float:
         w = max(wacc + w_adj, tgr + 0.015)
-        g = max(g5 + g_adj, 0.01)
+        g = max(g5 + g_adj, -0.25)
         c = cf_per_share
         s = 0.0
         for y in range(1, 6):
-            c = c * (1.0 + (g if y <= 3 else g * 0.75 + tgr * 0.25))
+            g_y = g if y <= 3 else (g * 0.75 + tgr * 0.25)
+            c = max(c * (1.0 + g_y), 0.01)
             s += c / ((1.0 + w) ** y)
         tv = (c * (1.0 + tgr)) / (w - tgr)
         return round(s + tv / ((1.0 + w) ** 5), 2)
 
-    bear_val = quick_val(+0.015, -0.025)
-    bull_val = quick_val(-0.012, +0.025)
+    bear_val = min(quick_val(+0.015, -0.025), round(intrinsic, 2))
+    bull_val = max(quick_val(-0.012, +0.025), round(intrinsic, 2))
     upside_pct = round(((intrinsic - price) / price) * 100.0, 2) if price > 0 else None
 
     if upside_pct is None:
@@ -371,17 +396,19 @@ def compute_moat_scores(fundamentals: Dict[str, Any]) -> Dict[str, Any]:
             {"pillar": "Tecnología / Patentes", "score": 7.2, "note": "Banca digital sólida (GO BICE / BICE Inversiones) con foco en eficiencia operativa."},
         ]
     else:
-        brand = min(9.5, max(5.5, 6.2 + (1.5 if mkt_cap > 2e10 else 0.7) + (1.0 if margin > 18 else 0.2)))
-        network = min(9.2, max(4.8, 5.8 + (1.5 if (fundamentals.get("sector") or "").lower() in ("technology", "communication services", "financial services") else 0.5)))
-        switching = min(9.3, max(5.5, 6.5 + (1.2 if roe > 18 else 0.4)))
-        cost_adv = min(9.2, max(5.5, 6.0 + (1.6 if margin > 20 else (0.8 if margin > 10 else 0.0))))
-        tech = min(9.5, max(5.0, 6.2 + (2.0 if "tech" in (fundamentals.get("sector") or "").lower() or tk in ("NVDA", "MSFT", "AAPL", "GOOGL", "MELI") else 0.6)))
+        gross_m = fh.get("grossMarginsPct") or 30.0
+        is_mega = mkt_cap > 2e11 and fundamentals.get("currency") == "USD"
+        brand = min(9.7, max(5.5, 6.2 + (2.0 if is_mega else (1.3 if mkt_cap > 2e10 else 0.7)) + (1.2 if margin > 25 else (0.8 if margin > 15 else 0.2))))
+        network = min(9.6, max(4.8, 5.8 + (2.4 if is_mega else (1.5 if (fundamentals.get("sector") or "").lower() in ("technology", "communication services", "financial services") else 0.5)) + (0.8 if roe > 35 else 0.0)))
+        switching = min(9.7, max(5.5, 6.5 + (2.2 if roe > 35 else (1.2 if roe > 18 else 0.4)) + (0.6 if is_mega else 0.0)))
+        cost_adv = min(9.6, max(5.5, 6.0 + (2.2 if margin > 30 else (1.5 if margin > 18 else (0.8 if margin > 10 else 0.0))) + (0.7 if gross_m > 55 else 0.0)))
+        tech = min(9.8, max(5.0, 6.2 + (2.8 if (is_mega or tk in ("NVDA", "MSFT", "AAPL", "GOOGL", "MELI", "TSM", "AVGO")) else (1.6 if "tech" in (fundamentals.get("sector") or "").lower() else 0.6)) + (0.6 if gross_m > 60 else 0.0)))
         pillars = [
-            {"pillar": "Fortaleza de Marca", "score": round(brand, 1), "note": f"Reconocimiento comercial respaldado por margen neto de {_fmt_pct(fh.get('profitMarginsPct'))}."},
-            {"pillar": "Efectos de Red", "score": round(network, 1), "note": "Capacidad de retener usuarios y liquidez en su ecosistema comercial."},
-            {"pillar": "Costos de Cambio", "score": round(switching, 1), "note": f"Retención evidenciada en un ROE de {_fmt_pct(fh.get('returnOnEquityPct'))}."},
+            {"pillar": "Fortaleza de Marca", "score": round(brand, 1), "note": f"Posicionamiento líder respaldado por margen neto de {_fmt_pct(fh.get('profitMarginsPct'))}."},
+            {"pillar": "Efectos de Red", "score": round(network, 1), "note": "Adopción de ecosistema, estándar de industria y barreras de entrada."},
+            {"pillar": "Costos de Cambio", "score": round(switching, 1), "note": f"Alta retención evidenciada en un ROE de {_fmt_pct(fh.get('returnOnEquityPct'))}."},
             {"pillar": "Ventaja de Costos", "score": round(cost_adv, 1), "note": f"Escala operativa con capitalización de {_fmt_num(mkt_cap, fundamentals.get('currency', ''))}."},
-            {"pillar": "Tecnología / Patentes", "score": round(tech, 1), "note": "Diferenciación tecnológica, datos propios y barreras de replicación."},
+            {"pillar": "Tecnología / Patentes", "score": round(tech, 1), "note": f"Propiedad intelectual, datos y margen bruto de {_fmt_pct(fh.get('grossMarginsPct'))}."},
         ]
 
     overall = round(sum(p["score"] for p in pillars) / len(pillars), 1)
@@ -401,6 +428,8 @@ def build_quant_analysis(
     tk = fundamentals["ticker"]
     name = fundamentals["name"]
     cur = fundamentals.get("currency", "USD")
+    fin_cur = fundamentals.get("financialCurrency") or cur
+    is_chile = cur == "CLP" or tk.endswith(".SN") or tk == "BSAC"
     q = fundamentals["quote"]
     v = fundamentals["valuation"]
     fh = fundamentals["financialHealth"]
@@ -448,15 +477,15 @@ def build_quant_analysis(
 - Pilar más fuerte: **{max(moat['pillars'], key=lambda x: x['score'])['pillar']}** ({max(moat['pillars'], key=lambda x: x['score'])['score']}/10).
 - Capacidad de monetización reflejada en un **ROE de {_fmt_pct(fh.get('returnOnEquityPct'))}** frente al promedio comparable de **{_fmt_pct(avg_peer_roe)}**.
 
-### 3. Tendencias del Sector y Entorno Macro Chile
-- En el contexto actual (TPM **{tpm}%**, UF **${uf:,.2f}**, USD/CLP **${usd:,.2f}**), el sector **{fundamentals.get('sector')}** enfrenta una normalización de tasas que impacta márgenes financieros, costo de fondeo y apetito por activos de riesgo.
+### 3. Tendencias del Sector y Entorno Macro
+- {f"En el contexto macro de Chile (TPM **{tpm}%**, UF **${uf:,.2f}**, USD/CLP **${usd:,.2f}**), el sector **{fundamentals.get('sector')}** enfrenta una normalización de tasas que impacta márgenes financieros, costo de fondeo y apetito por activos locales." if is_chile else f"En el entorno macro global (tasas de la Fed, rendimientos del Tesoro de EE.UU. y ciclo global de inversión en {fundamentals.get('sector')}), los múltiplos de valoración dependen de la trayectoria de crecimiento de utilidades y costo de capital."}
 - Retorno de la acción últimos 12 meses: **{_fmt_pct(q.get('periodReturn1YPct'))}** | Volatilidad anualizada: **{_fmt_pct(q.get('volatilityPct'))}** | Max Drawdown: **{_fmt_pct(q.get('maxDrawdownPct'))}**.
 
 ### 4. Salud Financiera
 - **Diagnóstico:** Situación financiera **{health_verdict}**.
 - Crecimiento de ingresos (YoY): **{_fmt_pct(fh.get('revenueGrowthPct'))}** | Crecimiento de utilidades: **{_fmt_pct(fh.get('earningsGrowthPct'))}**.
 - Margen Operativo: **{_fmt_pct(fh.get('operatingMarginsPct'))}** | Margen Neto: **{_fmt_pct(fh.get('profitMarginsPct'))}**.
-- Caja Total: **{_fmt_num(fh.get('totalCash'), cur)}** | Deuda Total: **{_fmt_num(fh.get('totalDebt'), cur)}**.
+- Caja Total: **{_fmt_num(fh.get('totalCash'), fin_cur)}** | Deuda Total: **{_fmt_num(fh.get('totalDebt'), fin_cur)}**.
 
 ### 5. Valoración Relativa frente a la Competencia
 - **P/E Trailing:** `{round(v['trailingPE'], 2) if v.get('trailingPE') else 'N/D'}x` vs. promedio pares `{avg_peer_pe or 'N/D'}x`.
@@ -474,28 +503,28 @@ def build_quant_analysis(
     elif module_id == 2:
         highlights = [
             {"label": "Veredicto Financiero", "value": health_verdict},
-            {"label": "Ingresos TTM", "value": _fmt_num(fh.get("totalRevenue"), cur)},
+            {"label": "Ingresos TTM", "value": _fmt_num(fh.get("totalRevenue"), fin_cur)},
             {"label": "ROE / ROA", "value": f"{_fmt_pct(fh.get('returnOnEquityPct'))} / {_fmt_pct(fh.get('returnOnAssetsPct'))}"},
-            {"label": "Flujo Caja Libre", "value": _fmt_num(fh.get("freeCashflow"), cur)},
+            {"label": "Flujo Caja Libre", "value": _fmt_num(fh.get("freeCashflow"), fin_cur)},
         ]
         rows_md = ""
         if hist:
-            rows_md = "| Año | Ingresos | Utilidad Neta | Margen Neto | Patrimonio | ROE |\n| :--- | ---: | ---: | ---: | ---: | ---: |\n"
+            rows_md = f"| Año | Ingresos ({fin_cur}) | Utilidad Neta | Margen Neto | Patrimonio | ROE |\n| :--- | ---: | ---: | ---: | ---: | ---: |\n"
             for r in hist:
-                rows_md += f"| {r['year']} | {_fmt_num(r.get('revenue'), cur)} | {_fmt_num(r.get('netIncome'), cur)} | {_fmt_pct(r.get('netMarginPct'))} | {_fmt_num(r.get('stockholderEquity'), cur)} | {_fmt_pct(r.get('roePct'))} |\n"
+                rows_md += f"| {r['year']} | {_fmt_num(r.get('revenue'), fin_cur)} | {_fmt_num(r.get('netIncome'), fin_cur)} | {_fmt_pct(r.get('netMarginPct'))} | {_fmt_num(r.get('stockholderEquity'), fin_cur)} | {_fmt_pct(r.get('roePct'))} |\n"
         else:
-            rows_md = f"_Yahoo Finance entrega métricas TTM agregadas para {tk}: Ingresos {_fmt_num(fh.get('totalRevenue'), cur)}, Margen Neto {_fmt_pct(fh.get('profitMarginsPct'))}, ROE {_fmt_pct(fh.get('returnOnEquityPct'))}._"
+            rows_md = f"_Yahoo Finance entrega métricas TTM agregadas para {tk}: Ingresos {_fmt_num(fh.get('totalRevenue'), fin_cur)}, Margen Neto {_fmt_pct(fh.get('profitMarginsPct'))}, ROE {_fmt_pct(fh.get('returnOnEquityPct'))}._"
 
         md = f"""### Veredicto de Salud Financiera: **{health_verdict}**
-A partir de los estados financieros auditados y métricas TTM de **{name} ({tk})**:
+A partir de los estados financieros auditados y métricas TTM de **{name} ({tk})** *(estados reportados en **{fin_cur}**)*:
 
 {rows_md}
 
 ### Desglose Fundamental
 - **Crecimiento de Ingresos (YoY):** **{_fmt_pct(fh.get('revenueGrowthPct'))}** — refleja la tracción comercial actual de la compañía.
 - **Tendencia del Beneficio Neto:** Crecimiento de ganancias de **{_fmt_pct(fh.get('earningsGrowthPct'))}** con un **Margen Neto de {_fmt_pct(fh.get('profitMarginsPct'))}** y **Margen Operativo de {_fmt_pct(fh.get('operatingMarginsPct'))}**.
-- **Flujo de Caja Libre (FCF):** **{_fmt_num(fh.get('freeCashflow'), cur)}** (Flujo Operativo: {_fmt_num(fh.get('operatingCashflow'), cur)}). *(Nota técnica: en entidades bancarias el FCF tradicional se distorsiona por variación de colocaciones y depósitos; la generación real se mide vía Utilidad Neta, ROE y Capital CET1).*
-- **Niveles de Deuda y Liquidez:** Deuda Total **{_fmt_num(fh.get('totalDebt'), cur)}**, Caja **{_fmt_num(fh.get('totalCash'), cur)}**, Ratio Deuda/Patrimonio `{round(fh['debtToEquity'], 2) if fh.get('debtToEquity') is not None else 'N/D'}`.
+- **Flujo de Caja Libre (FCF):** **{_fmt_num(fh.get('freeCashflow'), fin_cur)}** (Flujo Operativo: {_fmt_num(fh.get('operatingCashflow'), fin_cur)}). *(Nota técnica: en entidades bancarias el FCF tradicional se distorsiona por variación de colocaciones y depósitos; la generación real se mide vía Utilidad Neta, ROE y Capital CET1).*
+- **Niveles de Deuda y Liquidez:** Deuda Total **{_fmt_num(fh.get('totalDebt'), fin_cur)}**, Caja **{_fmt_num(fh.get('totalCash'), fin_cur)}**, Ratio Deuda/Patrimonio `{round(fh['debtToEquity'], 2) if fh.get('debtToEquity') is not None else 'N/D'}`.
 - **Rentabilidad sobre el Capital (ROE):** **{_fmt_pct(fh.get('returnOnEquityPct'))}** (ROA: {_fmt_pct(fh.get('returnOnAssetsPct'))}), lo que confirma {'una creación consistente de valor sobre el costo de capital' if roe_v >= 14 else 'una generación moderada que exige vigilar eficiencia operativa'}.
 """
 
@@ -545,12 +574,17 @@ A partir de los estados financieros auditados y métricas TTM de **{name} ({tk})
 
     elif module_id == 5:
         is_bank = dcf.get("isBankModel", False)
+        macro_risk_txt = (
+            f"Cambios en la TPM ({tpm}%), trayectoria de la inflación/UF (${uf:,.2f}) y desaceleración del PIB chileno afectan directamente demanda de crédito/consumo y costo de capital."
+            if is_chile
+            else "Cambios en tasas de la Reserva Federal (Fed), inflación global, gasto corporativo en capital (CapEx) y desaceleración del crecimiento económico mundial."
+        )
         risks = [
-            ("1. Riesgo Macroeconómico y de Tasas (CRÍTICO)", "Alto", f"Cambios en la TPM ({tpm}%), trayectoria de la inflación/UF (${uf:,.2f}) y desaceleración del PIB afectan directamente demanda de crédito/consumo y costo de capital."),
-            ("2. Riesgo Competitivo y Compresión de Márgenes", "Medio-Alto", "Presión de competidores tradicionales y nuevos actores digitales (fintechs, banca digital sin sucursales) sobre comisiones y spreads."),
-            ("3. Amenazas Regulatorias y Tributarias", "Medio-Alto", "Exigencias de capital Basilea III (CMF), Ley Fintech / Open Finance, cambios tributarios corporativos y normativas de protección al consumidor." if is_bank else "Cambios regulatorios sectoriales, permisos ambientales, fiscalización de libre competencia y cargas tributarias."),
-            ("4. Disrupción Tecnológica y Ciberseguridad", "Medio", "Riesgo de obsolescencia si la adopción de IA, pagos instantáneos y canales móviles queda rezagada frente al líder de mercado, sumado a riesgo operacional/ciberataques."),
-            ("5. Riesgo Financiero, Deuda y Calidad de Activos", "Medio" if health_verdict == "SÓLIDA" else "Alto", f"Volatilidad histórica de {_fmt_pct(q.get('volatilityPct'))} y drawdown máximo de {_fmt_pct(q.get('maxDrawdownPct'))}; vigilar morosidad/provisiones y refinanciamiento de deuda ({_fmt_num(fh.get('totalDebt'), cur)})."),
+            ("1. Riesgo Macroeconómico y de Tasas (CRÍTICO)", "Alto", macro_risk_txt),
+            ("2. Riesgo Competitivo y Compresión de Márgenes", "Medio-Alto", "Presión de competidores tradicionales y nuevos actores disruptivos sobre comisiones, precios y cuota de mercado."),
+            ("3. Amenazas Regulatorias y Tributarias", "Medio-Alto", "Exigencias de capital Basilea III (CMF), Ley Fintech / Open Finance, cambios tributarios corporativos y normativas de protección al consumidor." if is_bank else "Cambios regulatorios sectoriales, controles de exportación/antimonopolio, permisos ambientales y cargas tributarias."),
+            ("4. Disrupción Tecnológica y Ciberseguridad", "Medio", "Riesgo de obsolescencia si la adopción de IA y plataformas digitales queda rezagada frente al líder de mercado, sumado a riesgo operacional/ciberataques."),
+            ("5. Riesgo Financiero, Deuda y Calidad de Activos", "Medio" if health_verdict == "SÓLIDA" else "Alto", f"Volatilidad histórica de {_fmt_pct(q.get('volatilityPct'))} y drawdown máximo de {_fmt_pct(q.get('maxDrawdownPct'))}; vigilar apalancamiento y deuda total ({_fmt_num(fh.get('totalDebt'), fin_cur)})."),
         ]
         highlights = [
             {"label": "Riesgo #1", "value": "Macro / Tasas & Ciclo"},
@@ -633,7 +667,7 @@ A partir de los estados financieros auditados y métricas TTM de **{name} ({tk})
 
 #### 🔴 ANALISTA BAJISTA (BEAR) — Tesis de Cautela / Venta (Objetivo: {dcf.get('scenarios', {}).get('bear', 'N/D')} {cur})
 1. **Riesgo de Compresión de Márgenes:** La competencia intensiva y presión regulatoria pueden erosionar el margen operativo actual (**{_fmt_pct(fh.get('operatingMarginsPct'))}**).
-2. **Sensibilidad Cíclica:** Una desaceleración económica o repunte en tasas (TPM hoy en {tpm}%) impactaría directamente volúmenes y costo de riesgo.
+2. **Sensibilidad Cíclica:** {f"Una desaceleración económica en Chile o repunte en tasas (TPM hoy en {tpm}%) impactaría directamente volúmenes y costo de riesgo." if is_chile else "Una desaceleración del gasto corporativo global o tasas largas elevadas en EE.UU. comprimirían múltiplos de valoración."}
 3. **Volatilidad y Drawdown:** La acción ha registrado una volatilidad de **{_fmt_pct(q.get('volatilityPct'))}** y caídas máximas de **{_fmt_pct(q.get('maxDrawdownPct'))}** en los últimos 12 meses.
 4. **Crecimiento Exigente en Valuación:** Si el crecimiento de utilidades (**{_fmt_pct(fh.get('earningsGrowthPct'))}**) no se sostiene sobre el costo de capital, el múltiplo P/B (`{round(v['priceToBook'], 2) if v.get('priceToBook') else 'N/D'}x`) ofrece poco colchón.
 

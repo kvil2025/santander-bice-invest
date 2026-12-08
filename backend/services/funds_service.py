@@ -15,21 +15,45 @@ _FUNDS_CACHE: Dict[str, Any] = {"ts": 0.0, "data": []}
 
 def classify_fund(name: str, category_raw: str) -> Dict[str, Any]:
     u = name.upper()
-    if any(k in u for k in ["DOLAR", "DÓLAR", "USD", "EE.UU", "USA", "GLOBAL", "INTERNACIONAL", "LATAM", "ASIA", "EUROPA", "EMERGENTE", "TECNOLOG"]):
-        currency = "USD" if any(k in u for k in ["DOLAR", "DÓLAR", "USD"]) else "CLP/USD"
+    is_intl_kw = any(k in u for k in [
+        "INTERNACIONAL", "GLOBAL", "ESTADOS UNIDOS", "EE.UU", "USA", "EUROPA", "ASIA",
+        "CHINA", "JAPON", "JAPÓN", "EMERGENTE", "LATAM", "LATINOAM", "BRASIL", "MÉXICO",
+        "MEXICO", "WORLD", "S&P", "NASDAQ", "TECNOLOG", "DOLAR", "DÓLAR", "USD",
+    ])
+    if any(k in u for k in ["DOLAR", "DÓLAR", "USD"]):
+        currency = "USD"
+    elif is_intl_kw:
+        currency = "CLP/USD"
     elif "UF" in u or "REAJUSTABLE" in u or "INFLACION" in u or "INFLACIÓN" in u:
         currency = "UF"
     else:
         currency = "CLP"
 
-    if any(k in u for k in ["MONEY MARKET", "MERCADO MONETARIO", "LIQUIDEZ", "AHORRO", "SUPER AHORRO", "CORTO PLAZO", "DISPONIBLE", "EFECTIVO", "PESO", "CASH"]):
+    if any(k in u for k in [
+        "MONEY MARKET", "MERCADO MONETARIO", "MONETARIO", "OVERNIGHT", "LIQUIDEZ",
+        "TESORERIA", "TESORERÍA", "CUENTA VISTA", "VISTA", "AHORRO", "SUPER AHORRO",
+        "CORTO PLAZO", "DISPONIBLE", "EFECTIVO", "PESO", "CASH",
+    ]):
         asset_class = "Money Market / Corto Plazo"
         risk_level = 1
         tac_range = [0.45, 1.15]
         liquidity = "T+0 / T+1 hábil"
         benchmark = "TPM Banco Central Chile"
-    elif any(k in u for k in ["ACCION", "ACCIÓN", "RENTA VARIABLE", "EQUITY", "SMALL CAP", "MID CAP", "CHILE EQUITY", "SELECTA", "DIVIDENDO"]):
-        if any(k in u for k in ["CHILE", "CHILEN", "IPSA", "NACIONAL", "LOCAL"]):
+    elif any(k in u for k in ["ESTRUCTURAD", "GARANTIZAD", "OBJETIVO", "VENCIMIENTO"]):
+        asset_class = "Estructurado / A Plazo"
+        risk_level = 2
+        tac_range = [0.60, 1.50]
+        liquidity = "Al vencimiento (rescate con comisión)"
+        benchmark = "Depósito a Plazo / Bono Tesorería"
+    elif any(k in u for k in ["ACCION", "ACCIÓN", "RENTA VARIABLE", "EQUITY", "SMALL CAP", "MID CAP", "SELECTA", "DIVIDENDO"]):
+        # Check INTERNATIONAL before CHILE/LOCAL (fixes "NACIONAL" inside "INTERNACIONAL" bug!)
+        if is_intl_kw:
+            asset_class = "Renta Variable Internacional"
+            risk_level = 7
+            tac_range = [1.60, 4.20]
+            liquidity = "T+3 a T+5 hábiles"
+            benchmark = "S&P 500 / MSCI World"
+        elif any(k in u for k in ["CHILE", "CHILEN", "IPSA", "LOCAL"]):
             asset_class = "Renta Variable Chile"
             risk_level = 6
             tac_range = [1.50, 3.80]
@@ -40,21 +64,15 @@ def classify_fund(name: str, category_raw: str) -> Dict[str, Any]:
             risk_level = 7
             tac_range = [1.60, 4.20]
             liquidity = "T+3 a T+5 hábiles"
-            benchmark = "S&P 500 / MSCI World"
+            benchmark = "MSCI World / Global Equity"
     elif any(k in u for k in ["BALANCEAD", "GESTION ACTIVA", "GESTIÓN ACTIVA", "MODERAD", "CONSERVAD", "AGRESIV", "DINAMIC", "DINÁMIC", "ESTRATEGIA", "MULTIACTIVO", "CARTERA", "PERFIL", "GO "]):
         asset_class = "Balanceado / Multiactivo"
         risk_level = 4
         tac_range = [1.20, 2.95]
         liquidity = "T+2 a T+3 hábiles"
         benchmark = "60/40 Renta Fija + Acciones"
-    elif any(k in u for k in ["ESTRUCTURAD", "GARANTIZAD", "OBJETIVO", "VENCIMIENTO"]):
-        asset_class = "Estructurado / A Plazo"
-        risk_level = 2
-        tac_range = [0.60, 1.50]
-        liquidity = "Al vencimiento (rescate con comisión)"
-        benchmark = "Depósito a Plazo / Bono Tesorería"
-    elif any(k in u for k in ["DEUDA", "RENTA", "BONO", "CORPORATIV", "LARGO PLAZO", "MEDIANO PLAZO", "HIGH YIELD", "CREDITO", "CRÉDITO", "INFLACION", "UF"]):
-        if any(k in u for k in ["INTERNACIONAL", "LATAM", "GLOBAL", "USA", "DOLAR", "DÓLAR", "EMERGENTE", "HIGH YIELD"]):
+    elif any(k in u for k in ["DEUDA", "RENTA", "BONO", "CORPORATIV", "LARGO PLAZO", "MEDIANO PLAZO", "HIGH YIELD", "CREDITO", "CRÉDITO", "INFLACION", "INFLACIÓN", "UF", "PAGARE", "PAGARÉ"]):
+        if is_intl_kw or "HIGH YIELD" in u:
             asset_class = "Renta Fija Internacional"
             risk_level = 3
             tac_range = [0.95, 2.20]
@@ -66,6 +84,12 @@ def classify_fund(name: str, category_raw: str) -> Dict[str, Any]:
             tac_range = [0.75, 1.85]
             liquidity = "T+1 a T+2 hábiles"
             benchmark = "Bonos BCU / LVA Renta Fija Chile"
+    elif is_intl_kw:
+        asset_class = "Renta Variable Internacional"
+        risk_level = 7
+        tac_range = [1.50, 3.90]
+        liquidity = "T+3 a T+5 hábiles"
+        benchmark = "S&P 500 / MSCI World"
     else:
         asset_class = "Fondo de Inversión / Alternativo" if category_raw == "investment_fund" else "Otro / Especializado"
         risk_level = 5

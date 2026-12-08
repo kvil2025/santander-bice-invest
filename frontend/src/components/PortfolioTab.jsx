@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useCallback } from 'react'
 import { Plus, Trash2, ArrowUpRight, Lock, RefreshCw } from 'lucide-react'
 import { ResponsiveContainer, PieChart, Pie, Cell, Tooltip } from 'recharts'
-import { api, fmtPct, getLocalPortfolio, saveLocalPortfolio } from '../api'
+import { api, fmtPct, fmtPrice, getLocalPortfolio, saveLocalPortfolio } from '../api'
 
 const PIE_COLORS = ['#EC0000', '#0A84FF', '#FF9F0A', '#30D158']
 
@@ -307,7 +307,7 @@ export default function PortfolioTab({ prefill = null, onClearPrefill, onOpenSto
                         </td>
                         <td className="py-3.5 px-2 text-right tabular-nums text-white/75">{h.quantity.toLocaleString('es-CL')}</td>
                         <td className="py-3.5 px-2 text-right tabular-nums text-[#64D2FF]">
-                          {h.livePrice !== null ? h.livePrice.toFixed(2) : 'Manual'}
+                          {h.livePrice !== null ? fmtPrice(h.livePrice, h.currency) : 'Manual'}
                         </td>
                         <td className="py-3.5 px-2 text-right tabular-nums font-medium text-white">
                           ${h.valueCLP.toLocaleString('es-CL')}

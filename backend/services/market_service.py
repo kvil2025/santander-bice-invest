@@ -108,10 +108,16 @@ class YahooSession:
                 })
 
         price = meta.get("regularMarketPrice")
-        prev_close = meta.get("chartPreviousClose") or meta.get("previousClose")
+        # True 1D previousClose: prefer regularMarketPreviousClose/previousClose over period-start chartPreviousClose
+        prev_close = meta.get("regularMarketPreviousClose") or meta.get("previousClose")
+        if prev_close is None and interval == "1d" and len(series) >= 2:
+            prev_close = series[-2]["close"]
+        if prev_close is None:
+            prev_close = meta.get("chartPreviousClose")
         change_pct = None
         if price is not None and prev_close:
-            change_pct = round(((price - prev_close) / prev_close) * 100.0, 2)
+            val_chg = round(((price - prev_close) / prev_close) * 100.0, 2)
+            change_pct = 0.0 if abs(val_chg) < 0.005 else val_chg
 
         # Period return from series start to end
         period_return_pct = None
@@ -282,15 +288,24 @@ class YahooSession:
 
         financials_history = sorted(by_year.values(), key=lambda x: x["year"])
 
-        # Earnings history
+        # Earnings history (filter split-distorted anomalies like BICE.SN +165,603% surprise)
         earnings_hist = []
         for eh in (raw_res.get("earningsHistory", {}).get("history") or []):
+            eps_act = gv(eh, "epsActual")
+            eps_est = gv(eh, "epsEstimate")
+            surp_raw = gv(eh, "surprisePercent")
+            surp_pct = round(surp_raw * 100, 2) if surp_raw is not None else None
+            # Drop unadjusted stock-split mismatch rows (e.g. actual 960.9 vs estimate 0.58)
+            if surp_pct is not None and abs(surp_pct) > 150.0:
+                continue
+            if eps_act is not None and eps_est is not None and eps_est > 0 and (eps_act / eps_est > 4.0 or eps_act / eps_est < 0.2):
+                continue
             earnings_hist.append({
                 "quarter": eh.get("quarter", {}).get("fmt"),
-                "epsActual": gv(eh, "epsActual"),
-                "epsEstimate": gv(eh, "epsEstimate"),
+                "epsActual": eps_act,
+                "epsEstimate": eps_est,
                 "epsDifference": gv(eh, "epsDifference"),
-                "surprisePct": round(gv(eh, "surprisePercent", 0) * 100, 2) if gv(eh, "surprisePercent") is not None else None,
+                "surprisePct": surp_pct,
             })
 
         # Recommendation trend
@@ -298,12 +313,35 @@ class YahooSession:
         latest_rec = rec_trend[0] if rec_trend else {}
 
         current_price = gv(fd, "currentPrice") or gv(price_m, "regularMarketPrice") or chart.get("price")
+        if current_price is None:
+            raise ValueError(f"Ticker {ticker} no encontrado o sin cotización activa")
+
         currency = gv(price_m, "currency") or chart.get("currency") or "USD"
+        financial_currency = fd.get("financialCurrency") or currency
+        fx_to_quote = 1.0
+        if currency == "CLP" and financial_currency == "USD":
+            macro = self.get_chile_macro()
+            fx_to_quote = float(macro.get("dolar", {}).get("valor") or 1035.0)
+        elif currency == "USD" and financial_currency == "CLP":
+            macro = self.get_chile_macro()
+            fx_to_quote = 1.0 / float(macro.get("dolar", {}).get("valor") or 1035.0)
 
         raw_pe = gv(sd, "trailingPE")
         raw_eps = gv(ks, "trailingEps")
         raw_pb = gv(ks, "priceToBook")
+        raw_ps = gv(sd, "priceToSalesTrailing12Months")
+        raw_ev_ebitda = gv(ks, "enterpriseToEbitda")
         raw_roe = gv(fd, "returnOnEquity")
+
+        # Fix Yahoo Finance currency mismatch on Chilean USD-reporting exporters/airlines (SQM-B.SN, COPEC.SN, CMPC.SN, LTM.SN, VAPORES.SN)
+        if fx_to_quote > 100:
+            if raw_pb is not None and raw_pb > 40:
+                raw_pb = round(raw_pb / fx_to_quote, 2)
+            if raw_ps is not None and raw_ps > 40:
+                raw_ps = round(raw_ps / fx_to_quote, 2)
+            if raw_ev_ebitda is not None and raw_ev_ebitda > 100:
+                raw_ev_ebitda = round(raw_ev_ebitda / fx_to_quote, 2)
+
         # Guard against unadjusted stock-split EPS artifacts in Yahoo Finance (e.g., BICE.SN)
         if raw_pe is not None and raw_pe < 2.5 and raw_pb and raw_roe and raw_pb > 0 and raw_roe > 0.01:
             implied_pe = raw_pb / raw_roe
@@ -312,11 +350,20 @@ class YahooSession:
                 if current_price and current_price > 0:
                     raw_eps = round(current_price / raw_pe, 2)
 
+        chg_raw = gv(price_m, "regularMarketChangePercent")
+        if chg_raw is not None:
+            chg_pct = round(chg_raw * 100, 2)
+            chg_pct = 0.0 if abs(chg_pct) < 0.005 else chg_pct
+        else:
+            chg_pct = chart.get("changePct")
+
         out = {
             "ticker": ticker,
             "name": gv(price_m, "longName") or gv(price_m, "shortName") or chart.get("name") or ticker,
             "exchange": gv(price_m, "exchangeName") or chart.get("exchange") or "",
             "currency": currency,
+            "financialCurrency": financial_currency,
+            "fxToQuote": round(fx_to_quote, 4),
             "sector": prof.get("sector") or self._fallback_sector(ticker),
             "industry": prof.get("industry") or "",
             "country": prof.get("country") or ("Chile" if ticker.endswith(".SN") else ""),
@@ -325,9 +372,7 @@ class YahooSession:
             "summary": prof.get("longBusinessSummary") or "",
             "quote": {
                 "price": current_price,
-                "changePct": round(gv(price_m, "regularMarketChangePercent", 0) * 100, 2)
-                if gv(price_m, "regularMarketChangePercent") is not None
-                else chart.get("changePct"),
+                "changePct": chg_pct,
                 "marketCap": gv(sd, "marketCap") or gv(price_m, "marketCap"),
                 "fiftyTwoWeekHigh": gv(sd, "fiftyTwoWeekHigh") or chart.get("fiftyTwoWeekHigh"),
                 "fiftyTwoWeekLow": gv(sd, "fiftyTwoWeekLow") or chart.get("fiftyTwoWeekLow"),
@@ -342,9 +387,9 @@ class YahooSession:
             "valuation": {
                 "trailingPE": raw_pe,
                 "forwardPE": gv(sd, "forwardPE") or gv(ks, "forwardPE"),
-                "priceToBook": gv(ks, "priceToBook"),
-                "enterpriseToEbitda": gv(ks, "enterpriseToEbitda"),
-                "priceToSales": gv(sd, "priceToSalesTrailing12Months"),
+                "priceToBook": raw_pb,
+                "enterpriseToEbitda": raw_ev_ebitda,
+                "priceToSales": raw_ps,
                 "pegRatio": gv(ks, "pegRatio"),
                 "trailingEps": raw_eps,
                 "forwardEps": gv(ks, "forwardEps"),
@@ -467,21 +512,24 @@ class YahooSession:
         cached = self._get_cached("chile_macro", 900)
         if cached:
             return cached
-        try:
-            r = self._client.get("https://mindicador.cl/api")
-            r.raise_for_status()
-            d = r.json()
-            out = {
-                "uf": {"valor": d.get("uf", {}).get("valor"), "fecha": d.get("uf", {}).get("fecha")},
-                "dolar": {"valor": d.get("dolar", {}).get("valor"), "fecha": d.get("dolar", {}).get("fecha")},
-                "euro": {"valor": d.get("euro", {}).get("valor"), "fecha": d.get("euro", {}).get("fecha")},
-                "tpm": {"valor": d.get("tpm", {}).get("valor"), "fecha": d.get("tpm", {}).get("fecha")},
-                "ipc": {"valor": d.get("ipc", {}).get("valor"), "fecha": d.get("ipc", {}).get("fecha")},
-                "utm": {"valor": d.get("utm", {}).get("valor"), "fecha": d.get("utm", {}).get("fecha")},
-            }
-            return self._set_cached("chile_macro", out)
-        except Exception as exc:
-            return {"error": str(exc), "uf": {"valor": 41446.78}, "dolar": {"valor": 1034.97}, "tpm": {"valor": 4.5}}
+        for _ in range(2):
+            try:
+                with httpx.Client(timeout=8.0, headers={"User-Agent": USER_AGENT}) as c:
+                    r = c.get("https://mindicador.cl/api")
+                    r.raise_for_status()
+                    d = r.json()
+                out = {
+                    "uf": {"valor": d.get("uf", {}).get("valor"), "fecha": d.get("uf", {}).get("fecha")},
+                    "dolar": {"valor": d.get("dolar", {}).get("valor"), "fecha": d.get("dolar", {}).get("fecha")},
+                    "euro": {"valor": d.get("euro", {}).get("valor"), "fecha": d.get("euro", {}).get("fecha")},
+                    "tpm": {"valor": d.get("tpm", {}).get("valor"), "fecha": d.get("tpm", {}).get("fecha")},
+                    "ipc": {"valor": d.get("ipc", {}).get("valor"), "fecha": d.get("ipc", {}).get("fecha")},
+                    "utm": {"valor": d.get("utm", {}).get("valor"), "fecha": d.get("utm", {}).get("fecha")},
+                }
+                return self._set_cached("chile_macro", out)
+            except Exception:
+                continue
+        return {"uf": {"valor": 41495.04}, "dolar": {"valor": 1034.97}, "tpm": {"valor": 4.5}}
 
 
 yahoo_session = YahooSession()

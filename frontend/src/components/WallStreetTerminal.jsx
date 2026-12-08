@@ -204,13 +204,16 @@ export default function WallStreetTerminal({
         const key = cacheKeyFor(m.id)
         let data = analysesCache[key]
         if (!data) {
+          const hasMatching = profile?.fundamentals?.ticker?.toUpperCase() === ticker.toUpperCase()
           data = await api.runAnalysis({
-            ticker,
+            ticker: ticker.toUpperCase(),
             module_id: m.id,
             use_ai: useAi && aiReady,
             wacc_pct: dcfWacc,
             growth_5y_pct: dcfGrowth,
             terminal_growth_pct: dcfTgr,
+            prefetched_fundamentals: hasMatching ? profile.fundamentals : null,
+            prefetched_peers: hasMatching ? profile.peers : null,
           })
           setAnalysesCache((prev) => ({ ...prev, [key]: data }))
         }
@@ -658,15 +661,21 @@ export default function WallStreetTerminal({
                 <div className="grid grid-cols-3 gap-2 pt-2">
                   <div className="apple-tile p-2.5 text-center">
                     <div className="text-[10px] text-[#FF453A] font-medium">BAJISTA</div>
-                    <div className="font-semibold text-[13px] text-white tabular-nums mt-0.5">{dcf.scenarios?.bear}</div>
+                    <div className="font-semibold text-[12px] text-white tabular-nums mt-0.5">
+                      {fmtPrice(dcf.scenarios?.bear, f?.currency)}
+                    </div>
                   </div>
                   <div className="apple-tile p-2.5 text-center border-[#0A84FF]/40">
                     <div className="text-[10px] text-[#0A84FF] font-medium">BASE</div>
-                    <div className="font-semibold text-[13px] text-white tabular-nums mt-0.5">{dcf.scenarios?.base}</div>
+                    <div className="font-semibold text-[12px] text-white tabular-nums mt-0.5">
+                      {fmtPrice(dcf.scenarios?.base, f?.currency)}
+                    </div>
                   </div>
                   <div className="apple-tile p-2.5 text-center">
                     <div className="text-[10px] text-[#30D158] font-medium">ALCISTA</div>
-                    <div className="font-semibold text-[13px] text-white tabular-nums mt-0.5">{dcf.scenarios?.bull}</div>
+                    <div className="font-semibold text-[12px] text-white tabular-nums mt-0.5">
+                      {fmtPrice(dcf.scenarios?.bull, f?.currency)}
+                    </div>
                   </div>
                 </div>
               )}

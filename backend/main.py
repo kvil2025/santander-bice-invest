@@ -110,15 +110,17 @@ def get_macro():
 
 @app.get("/api/overview")
 def get_overview():
-    macro = yahoo_session.get_chile_macro()
+    from concurrent.futures import ThreadPoolExecutor
+
     bank_tickers = ["BSANTANDER.SN", "BICE.SN", "CHILE.SN", "BCI.SN", "BSAC"]
-    banks = []
-    for tk in bank_tickers:
+    yahoo_session._ensure_crumb()
+
+    def load_bank(tk: str):
         try:
             f = yahoo_session.get_fundamentals(tk)
             dcf = compute_dcf(f)
             moat = compute_moat_scores(f)
-            banks.append({
+            return {
                 "ticker": tk,
                 "name": f["name"],
                 "currency": f["currency"],
@@ -134,11 +136,18 @@ def get_overview():
                 "moatScore": moat["overallScore"],
                 "dcfVerdict": dcf["verdict"],
                 "dcfUpsidePct": dcf["upsidePct"],
-            })
+            }
         except Exception:
-            continue
+            return None
 
-    funds = fetch_bank_funds()
+    with ThreadPoolExecutor(max_workers=7) as pool:
+        fut_macro = pool.submit(yahoo_session.get_chile_macro)
+        fut_funds = pool.submit(fetch_bank_funds)
+        bank_futs = [pool.submit(load_bank, tk) for tk in bank_tickers]
+        macro = fut_macro.result()
+        funds = fut_funds.result()
+        banks = [b for b in (bf.result() for bf in bank_futs) if b is not None]
+
     sant_count = sum(1 for x in funds if x["bank"] == "Santander")
     bice_count = sum(1 for x in funds if x["bank"] == "BICE")
 
