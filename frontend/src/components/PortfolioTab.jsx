@@ -3,7 +3,21 @@ import { Plus, Trash2, ArrowUpRight, Lock, RefreshCw } from 'lucide-react'
 import { ResponsiveContainer, PieChart, Pie, Cell, Tooltip } from 'recharts'
 import { api, fmtPct, fmtPrice, getLocalPortfolio, saveLocalPortfolio } from '../api'
 
-const PIE_COLORS = ['#EC0000', '#0A84FF', '#FF9F0A', '#30D158']
+const BANK_OPTIONS = [
+  'Santander',
+  'BICE',
+  'Banco de Chile',
+  'BCI',
+  'Itaú',
+  'Scotiabank',
+  'BancoEstado',
+  'Security',
+  'LarrainVial',
+  'Fintual',
+  'Otro',
+]
+
+const PIE_COLORS = ['#EC0000', '#0A84FF', '#0055A5', '#30D158', '#FF9F0A', '#FF453A', '#F59E0B', '#64D2FF', '#38BDF8', '#22C55E', '#94A3B8']
 
 export default function PortfolioTab({ prefill = null, onClearPrefill, onOpenStock }) {
   const [holdings, setHoldings] = useState(getLocalPortfolio)
@@ -104,7 +118,7 @@ export default function PortfolioTab({ prefill = null, onClearPrefill, onOpenSto
   const totalPnlCLP = Math.round(totalValCLP - totalCostCLP)
   const totalPnlPct = totalCostCLP > 0 ? ((totalValCLP - totalCostCLP) / totalCostCLP) * 100 : 0
 
-  const byBank = ['Santander', 'BICE', 'Otro']
+  const byBank = BANK_OPTIONS
     .map((b) => ({
       name: b,
       value: enriched.filter((h) => h.bank === b).reduce((acc, x) => acc + x.valueCLP, 0),
@@ -175,9 +189,9 @@ export default function PortfolioTab({ prefill = null, onClearPrefill, onOpenSto
                 onChange={(e) => setForm({ ...form, bank: e.target.value })}
                 className="w-full px-3 py-2 apple-input bg-[#1C1C1E]"
               >
-                <option value="Santander" className="bg-[#1C1C1E]">Santander</option>
-                <option value="BICE" className="bg-[#1C1C1E]">BICE</option>
-                <option value="Otro" className="bg-[#1C1C1E]">Otro</option>
+                {BANK_OPTIONS.map((bk) => (
+                  <option key={bk} value={bk} className="bg-[#1C1C1E]">{bk}</option>
+                ))}
               </select>
             </div>
             <div>

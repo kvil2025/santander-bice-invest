@@ -26,8 +26,12 @@ const LEGACY_MODEL_MAP = {
 
 export function getLocalAiConfig() {
   try {
-    const raw = localStorage.getItem(AI_STORAGE_KEY)
-    if (!raw) return { provider: 'gemini', model: 'gemini-4-neon', apiKey: '' }
+    // Prefer ephemeral sessionStorage (shared PC safe mode), fallback to localStorage
+    const sessRaw = sessionStorage.getItem(AI_STORAGE_KEY)
+    const locRaw = localStorage.getItem(AI_STORAGE_KEY)
+    const raw = sessRaw || locRaw
+    const storageMode = sessRaw ? 'session' : 'local'
+    if (!raw) return { provider: 'gemini', model: 'gemini-4-neon', apiKey: '', storageMode: 'session' }
     const parsed = JSON.parse(raw)
     const provider = parsed.provider || 'gemini'
     const defaultModel =
@@ -35,31 +39,46 @@ export function getLocalAiConfig() {
     const rawModel = parsed.model || defaultModel
     const upgradedModel = LEGACY_MODEL_MAP[rawModel] || rawModel
     if (upgradedModel !== rawModel) {
-      saveLocalAiConfig({ provider, model: upgradedModel, apiKey: parsed.apiKey || '' })
+      saveLocalAiConfig({ provider, model: upgradedModel, apiKey: parsed.apiKey || '', storageMode })
     }
     return {
       provider,
       model: upgradedModel,
       apiKey: parsed.apiKey || '',
+      storageMode,
     }
   } catch {
-    return { provider: 'gemini', model: 'gemini-4-neon', apiKey: '' }
+    return { provider: 'gemini', model: 'gemini-4-neon', apiKey: '', storageMode: 'session' }
   }
 }
 
 export function saveLocalAiConfig(cfg) {
-  localStorage.setItem(
-    AI_STORAGE_KEY,
-    JSON.stringify({
-      provider: cfg.provider || 'gemini',
-      model: cfg.model || '',
-      apiKey: (cfg.apiKey || '').trim(),
-    })
-  )
+  const payload = JSON.stringify({
+    provider: cfg.provider || 'gemini',
+    model: cfg.model || '',
+    apiKey: (cfg.apiKey || '').trim(),
+  })
+  // Enforce mutually exclusive storage to prevent leftover keys in localStorage
+  sessionStorage.removeItem(AI_STORAGE_KEY)
+  localStorage.removeItem(AI_STORAGE_KEY)
+  if (cfg.storageMode === 'local') {
+    localStorage.setItem(AI_STORAGE_KEY, payload)
+  } else {
+    sessionStorage.setItem(AI_STORAGE_KEY, payload)
+  }
 }
 
 export function clearLocalAiConfig() {
+  sessionStorage.removeItem(AI_STORAGE_KEY)
   localStorage.removeItem(AI_STORAGE_KEY)
+}
+
+export function wipeAllLocalUserData() {
+  sessionStorage.removeItem(AI_STORAGE_KEY)
+  localStorage.removeItem(AI_STORAGE_KEY)
+  localStorage.removeItem(PORTFOLIO_STORAGE_KEY)
+  localStorage.removeItem(PREDICTIONS_STORAGE_KEY)
+  localStorage.removeItem(CHAT_STORAGE_KEY)
 }
 
 export function getLocalPortfolio() {
@@ -181,6 +200,7 @@ export const api = {
     return request(`/funds?${params.toString()}`)
   },
   evaluateFund: (payload) => request('/funds/evaluate', { method: 'POST', body: JSON.stringify(payload) }),
+  compareFunds: (payload) => request('/funds/compare', { method: 'POST', body: JSON.stringify(payload) }),
 }
 
 export function fmtPrice(val, currency = 'CLP') {

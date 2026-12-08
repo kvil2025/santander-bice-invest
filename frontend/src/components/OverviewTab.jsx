@@ -104,19 +104,39 @@ export default function OverviewTab({ overview, loading, onOpenStock, onOpenFund
       {/* Apple Large Title Header */}
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
-          <p className="text-[13px] font-medium text-[#0A84FF]">Inteligencia Financiera · Chile &amp; Wall Street</p>
+          <p className="text-[13px] font-medium text-[#0A84FF]">Inteligencia Financiera · Banca Chile &amp; Wall Street</p>
           <h1 className="mt-1 text-[34px] sm:text-[40px] font-display font-bold text-white leading-[1.1]">
-            Santander &amp; BICE
+            Plaza Bancaria Chile
           </h1>
+          <p className="mt-1.5 text-[13px] text-white/50">
+            Santander · BICE · Banco de Chile · BCI · Itaú · Scotiabank · BancoEstado · Security · LarrainVial · Fintual
+          </p>
         </div>
         <button
           onClick={() => onOpenFunds('all')}
           className="px-4 py-2.5 apple-btn-secondary text-[13px] inline-flex items-center gap-2"
         >
           <Layers className="w-4 h-4 text-[#64D2FF]" />
-          Explorar {fundsSummary.total} Fondos Mutuos CMF
+          Explorar {fundsSummary.total?.toLocaleString('es-CL')} Fondos CMF ({fundsSummary.banksCount || 10} Bancos/AGF)
         </button>
       </div>
+
+      {/* Multi-Bank AGF Quick Strip */}
+      {fundsSummary.byBank?.length > 0 && (
+        <div className="flex flex-wrap gap-2">
+          {fundsSummary.byBank.map((bk) => (
+            <button
+              key={bk.bank}
+              onClick={() => onOpenFunds(bk.bank)}
+              className="px-3 py-1.5 rounded-full bg-white/[0.04] hover:bg-white/[0.09] border border-white/[0.08] text-[12px] text-white/80 hover:text-white inline-flex items-center gap-2 transition-all"
+            >
+              <span className="h-2 w-2 rounded-full" style={{ backgroundColor: bk.color }} />
+              <span className="font-medium">{bk.bank}</span>
+              <span className="text-[11px] text-white/45 tabular-nums">{bk.count}</span>
+            </button>
+          ))}
+        </div>
+      )}
 
       {/* Dual Bank Hero Cards */}
       <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">

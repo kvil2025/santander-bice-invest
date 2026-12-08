@@ -9,10 +9,11 @@ import {
   SlidersHorizontal,
   X,
   Lock,
+  ShieldCheck,
   CheckCircle2,
   Trash2,
 } from 'lucide-react'
-import { api, getLocalAiConfig, saveLocalAiConfig, clearLocalAiConfig } from './api'
+import { api, getLocalAiConfig, saveLocalAiConfig, clearLocalAiConfig, wipeAllLocalUserData } from './api'
 import OverviewTab from './components/OverviewTab'
 import WallStreetTerminal from './components/WallStreetTerminal'
 import MutualFundsTab from './components/MutualFundsTab'
@@ -52,15 +53,23 @@ export default function App() {
   const [selectedFundBank, setSelectedFundBank] = useState('all')
   const [portfolioPrefill, setPortfolioPrefill] = useState(null)
 
-  // Client-side BYOK AI settings (stored ONLY in user's browser localStorage)
+  // Client-side BYOK AI settings (stored ONLY in user's browser sessionStorage or localStorage)
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [privacyOpen, setPrivacyOpen] = useState(false)
+  const [wipedNotice, setWipedNotice] = useState(false)
   const [aiConfig, setAiConfig] = useState(getLocalAiConfig)
   const [providerInput, setProviderInput] = useState(aiConfig.provider)
   const [modelInput, setModelInput] = useState(aiConfig.model)
+  const [storageModeInput, setStorageModeInput] = useState(aiConfig.storageMode || 'session')
   const [apiKeyInput, setApiKeyInput] = useState('')
   const [liveModels, setLiveModels] = useState(null)
   const [testingAi, setTestingAi] = useState(false)
   const [testStatus, setTestStatus] = useState(null)
+
+  const switchTab = (tabId) => {
+    setActiveTab(tabId)
+    window.scrollTo({ top: 0, behavior: 'smooth' })
+  }
 
   useEffect(() => {
     ;(async () => {
@@ -78,17 +87,17 @@ export default function App() {
   const handleOpenStock = (ticker, moduleId = 1) => {
     setSelectedTicker(ticker)
     setSelectedModule(moduleId)
-    setActiveTab('terminal')
+    switchTab('terminal')
   }
 
   const handleOpenFunds = (bank = 'all') => {
     setSelectedFundBank(bank)
-    setActiveTab('funds')
+    switchTab('funds')
   }
 
   const handleAddFundToPortfolio = (prefillObj) => {
     setPortfolioPrefill(prefillObj)
-    setActiveTab('portfolio')
+    switchTab('portfolio')
   }
 
   const handleProviderChange = (prov) => {
@@ -131,6 +140,7 @@ export default function App() {
       provider: providerInput,
       model: modelInput,
       apiKey: apiKeyInput.trim() || aiConfig.apiKey,
+      storageMode: storageModeInput,
     }
     saveLocalAiConfig(next)
     setAiConfig(next)
@@ -141,13 +151,23 @@ export default function App() {
 
   const handleClearAi = () => {
     clearLocalAiConfig()
-    const clean = { provider: 'gemini', model: 'gemini-4-neon', apiKey: '' }
+    const clean = { provider: 'gemini', model: 'gemini-4-neon', apiKey: '', storageMode: 'session' }
     setAiConfig(clean)
     setProviderInput('gemini')
     setModelInput('gemini-4-neon')
+    setStorageModeInput('session')
     setApiKeyInput('')
     setLiveModels(null)
     setTestStatus(null)
+  }
+
+  const handleWipeAllData = () => {
+    wipeAllLocalUserData()
+    handleClearAi()
+    setWipedNotice(true)
+    setTimeout(() => {
+      window.location.reload()
+    }, 900)
   }
 
   const macro = overview?.macro || {}
@@ -197,7 +217,7 @@ export default function App() {
                 Aurea Capital
               </div>
               <div className="text-[11px] text-white/45 mt-0.5 whitespace-nowrap">
-                Santander &amp; BICE
+                Banca Chile &amp; Wall Street
               </div>
             </div>
           </button>
@@ -217,7 +237,7 @@ export default function App() {
               return (
                 <button
                   key={tab.id}
-                  onClick={() => setActiveTab(tab.id)}
+                  onClick={() => switchTab(tab.id)}
                   className={`px-3 py-1.5 rounded-[11px] text-[12px] font-medium whitespace-nowrap inline-flex items-center gap-1.5 transition-all ${
                     active
                       ? 'bg-[#2C2C2E] text-white shadow-sm'
@@ -231,8 +251,15 @@ export default function App() {
             })}
           </nav>
 
-          {/* Local BYOK AI Trigger */}
-          <div className="flex items-center shrink-0">
+          {/* Privacy Shield + Local BYOK AI Trigger */}
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              onClick={() => setPrivacyOpen(true)}
+              title="Centro de Seguridad & Privacidad (Ley 21.719)"
+              className="h-9 w-9 rounded-full bg-white/[0.06] border border-white/[0.11] text-[#30D158] hover:bg-white/[0.12] flex items-center justify-center transition-all"
+            >
+              <ShieldCheck className="w-4 h-4" />
+            </button>
             <button
               onClick={() => setSettingsOpen(true)}
               className={`px-3.5 py-2 rounded-full text-[12px] font-medium whitespace-nowrap inline-flex items-center gap-1.5 border transition-all ${
@@ -462,6 +489,30 @@ export default function App() {
                 />
               </div>
 
+              <div>
+                <label className="text-[12px] text-white/55 block mb-1.5">Retención de la Clave (Seguridad)</label>
+                <div className="grid grid-cols-2 gap-1 apple-segmented">
+                  <button
+                    type="button"
+                    onClick={() => setStorageModeInput('session')}
+                    className={`py-1.5 rounded-[10px] text-[11px] font-medium transition-all ${
+                      storageModeInput === 'session' ? 'bg-[#2C2C2E] text-white shadow-sm' : 'text-white/55 hover:text-white'
+                    }`}
+                  >
+                    Solo esta sesión (Recomendado)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setStorageModeInput('local')}
+                    className={`py-1.5 rounded-[10px] text-[11px] font-medium transition-all ${
+                      storageModeInput === 'local' ? 'bg-[#2C2C2E] text-white shadow-sm' : 'text-white/55 hover:text-white'
+                    }`}
+                  >
+                    Recordar en este PC
+                  </button>
+                </div>
+              </div>
+
               <div className="flex justify-end gap-2 pt-2">
                 <button
                   type="button"
@@ -471,10 +522,90 @@ export default function App() {
                   Cancelar
                 </button>
                 <button type="submit" className="px-5 py-2.5 apple-btn-primary text-[13px]">
-                  Guardar en mi PC
+                  Guardar en mi dispositivo
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+
+      {/* Apple Sheet Modal: Privacy & Security Center (OWASP + Ley 21.719 Chile) */}
+      {privacyOpen && (
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-md flex items-center justify-center p-4">
+          <div className="apple-glass max-w-lg w-full p-6 space-y-5 animate-apple">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2.5">
+                <div className="h-9 w-9 rounded-xl bg-[#30D158]/15 border border-[#30D158]/30 flex items-center justify-center text-[#30D158]">
+                  <ShieldCheck className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="font-display font-semibold text-white text-[17px]">
+                    Centro de Seguridad &amp; Privacidad
+                  </h3>
+                  <p className="text-[11px] text-white/50">OWASP Hardened · Cumplimiento Ley 21.719 (Chile)</p>
+                </div>
+              </div>
+              <button
+                onClick={() => setPrivacyOpen(false)}
+                className="h-8 w-8 rounded-full bg-white/[0.08] hover:bg-white/[0.14] flex items-center justify-center text-white/70"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="space-y-2.5 text-[12px] text-white/75">
+              {[
+                {
+                  title: 'Cero Credenciales Bancarias',
+                  desc: 'Nunca solicitamos RUT, claves de Santander, BICE, Banco de Chile, BCI, Itaú ni coordenadas bancarias. Todos los datos bursátiles y de fondos provienen de registros públicos (Yahoo Finance, CMF Chile, BCCh).',
+                },
+                {
+                  title: 'Claves IA 100% Locales (BYOK Stateless)',
+                  desc: 'Tu API Key de Gemini, Claude u OpenAI reside solo en tu navegador (sessionStorage o localStorage). Se transmite cifrada por HTTPS solo durante tu consulta y se descarta inmediatamente en memoria.',
+                },
+                {
+                  title: 'Seguridad Perimetral OWASP',
+                  desc: 'Headers HSTS, CSP estricta, X-Frame-Options DENY, CORS restringido al dominio de producción, validación estricta de tickers y rate limiting por IP.',
+                },
+                {
+                  title: 'Derecho de Supresión (Ley 21.719)',
+                  desc: 'Tu portafolio, historial de chat y predicciones locales se guardan únicamente en tu dispositivo y puedes eliminarlos por completo en 1 clic.',
+                },
+              ].map((item) => (
+                <div key={item.title} className="apple-tile p-3.5">
+                  <div className="font-semibold text-white flex items-center gap-1.5">
+                    <CheckCircle2 className="w-3.5 h-3.5 text-[#30D158] shrink-0" />
+                    {item.title}
+                  </div>
+                  <p className="mt-1 text-white/60 leading-relaxed">{item.desc}</p>
+                </div>
+              ))}
+            </div>
+
+            {wipedNotice && (
+              <div className="p-3 rounded-xl bg-[#30D158]/15 border border-[#30D158]/30 text-[12px] text-[#30D158]">
+                Todos tus datos locales (claves IA, portafolio, chat y predicciones) fueron eliminados de este navegador.
+              </div>
+            )}
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-white/[0.08]">
+              <button
+                type="button"
+                onClick={handleWipeAllData}
+                className="px-4 py-2 rounded-xl bg-[#FF453A]/15 hover:bg-[#FF453A]/25 border border-[#FF453A]/35 text-[#FF453A] text-[12px] font-semibold inline-flex items-center gap-1.5"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                Borrar todos mis datos locales
+              </button>
+              <button
+                type="button"
+                onClick={() => setPrivacyOpen(false)}
+                className="px-5 py-2 apple-btn-primary text-[12px]"
+              >
+                Entendido
+              </button>
+            </div>
           </div>
         </div>
       )}

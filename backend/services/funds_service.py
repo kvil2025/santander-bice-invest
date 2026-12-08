@@ -1,19 +1,28 @@
 import time
+from concurrent.futures import ThreadPoolExecutor
 import httpx
 from typing import List, Dict, Any, Optional
 
 USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
 
+# Official CMF Asset Providers across the Chilean Banking & AGF market (~1,018 funds)
 PROVIDERS = [
-    {"id": 17, "bank": "Santander", "agf": "Santander Asset Management S.A. AGF"},
-    {"id": 8, "bank": "BICE", "agf": "BICE Inversiones Administradora General de Fondos S.A."},
+    {"id": 17, "bank": "Santander", "agf": "Santander Asset Management S.A. AGF", "color": "#EC0000"},
+    {"id": 8, "bank": "BICE", "agf": "BICE Inversiones AGF S.A.", "color": "#0A84FF"},
+    {"id": 3, "bank": "Banco de Chile", "agf": "Banchile Administradora General de Fondos S.A.", "color": "#0055A5"},
+    {"id": 6, "bank": "BCI", "agf": "BCI Asset Management AGF S.A.", "color": "#30D158"},
+    {"id": 14, "bank": "Itaú", "agf": "Itaú Administradora General de Fondos S.A.", "color": "#FF9F0A"},
+    {"id": 18, "bank": "Scotiabank", "agf": "Scotia Administradora General de Fondos Chile S.A.", "color": "#FF453A"},
+    {"id": 4, "bank": "BancoEstado", "agf": "BancoEstado S.A. AGF", "color": "#F59E0B"},
+    {"id": 15, "bank": "Security", "agf": "Administradora General de Fondos Security S.A.", "color": "#64D2FF"},
+    {"id": 11, "bank": "LarrainVial", "agf": "LarrainVial Asset Management AGF S.A.", "color": "#38BDF8"},
+    {"id": 60, "bank": "Fintual", "agf": "Fintual AGF S.A. (Referencia Bajo Costo)", "color": "#22C55E"},
 ]
 
-# In-memory cache (works seamlessly on both local uvicorn and Vercel serverless warm instances)
 _FUNDS_CACHE: Dict[str, Any] = {"ts": 0.0, "data": []}
 
 
-def classify_fund(name: str, category_raw: str) -> Dict[str, Any]:
+def classify_fund(name: str, category_raw: str, bank: str = "") -> Dict[str, Any]:
     u = name.upper()
     is_intl_kw = any(k in u for k in [
         "INTERNACIONAL", "GLOBAL", "ESTADOS UNIDOS", "EE.UU", "USA", "EUROPA", "ASIA",
@@ -29,14 +38,15 @@ def classify_fund(name: str, category_raw: str) -> Dict[str, Any]:
     else:
         currency = "CLP"
 
+    is_fintual = bank == "Fintual"
     if any(k in u for k in [
         "MONEY MARKET", "MERCADO MONETARIO", "MONETARIO", "OVERNIGHT", "LIQUIDEZ",
         "TESORERIA", "TESORERÍA", "CUENTA VISTA", "VISTA", "AHORRO", "SUPER AHORRO",
-        "CORTO PLAZO", "DISPONIBLE", "EFECTIVO", "PESO", "CASH",
+        "CORTO PLAZO", "DISPONIBLE", "EFECTIVO", "PESO", "CASH", "VERY CONSERVATIVE", "STREEP",
     ]):
         asset_class = "Money Market / Corto Plazo"
         risk_level = 1
-        tac_range = [0.45, 1.15]
+        tac_range = [0.49, 0.49] if is_fintual else [0.45, 1.15]
         liquidity = "T+0 / T+1 hábil"
         benchmark = "TPM Banco Central Chile"
     elif any(k in u for k in ["ESTRUCTURAD", "GARANTIZAD", "OBJETIVO", "VENCIMIENTO"]):
@@ -45,12 +55,11 @@ def classify_fund(name: str, category_raw: str) -> Dict[str, Any]:
         tac_range = [0.60, 1.50]
         liquidity = "Al vencimiento (rescate con comisión)"
         benchmark = "Depósito a Plazo / Bono Tesorería"
-    elif any(k in u for k in ["ACCION", "ACCIÓN", "RENTA VARIABLE", "EQUITY", "SMALL CAP", "MID CAP", "SELECTA", "DIVIDENDO"]):
-        # Check INTERNATIONAL before CHILE/LOCAL (fixes "NACIONAL" inside "INTERNACIONAL" bug!)
-        if is_intl_kw:
+    elif any(k in u for k in ["ACCION", "ACCIÓN", "RENTA VARIABLE", "EQUITY", "SMALL CAP", "MID CAP", "SELECTA", "DIVIDENDO", "RISKY NORRIS"]):
+        if is_intl_kw or "RISKY NORRIS" in u:
             asset_class = "Renta Variable Internacional"
             risk_level = 7
-            tac_range = [1.60, 4.20]
+            tac_range = [0.49, 1.19] if is_fintual else [1.60, 4.20]
             liquidity = "T+3 a T+5 hábiles"
             benchmark = "S&P 500 / MSCI World"
         elif any(k in u for k in ["CHILE", "CHILEN", "IPSA", "LOCAL"]):
@@ -65,10 +74,10 @@ def classify_fund(name: str, category_raw: str) -> Dict[str, Any]:
             tac_range = [1.60, 4.20]
             liquidity = "T+3 a T+5 hábiles"
             benchmark = "MSCI World / Global Equity"
-    elif any(k in u for k in ["BALANCEAD", "GESTION ACTIVA", "GESTIÓN ACTIVA", "MODERAD", "CONSERVAD", "AGRESIV", "DINAMIC", "DINÁMIC", "ESTRATEGIA", "MULTIACTIVO", "CARTERA", "PERFIL", "GO "]):
+    elif any(k in u for k in ["BALANCEAD", "GESTION ACTIVA", "GESTIÓN ACTIVA", "MODERAD", "CONSERVAD", "AGRESIV", "DINAMIC", "DINÁMIC", "ESTRATEGIA", "MULTIACTIVO", "CARTERA", "PERFIL", "GO ", "PITT", "CLOONEY"]):
         asset_class = "Balanceado / Multiactivo"
         risk_level = 4
-        tac_range = [1.20, 2.95]
+        tac_range = [0.49, 1.19] if is_fintual else [1.20, 2.95]
         liquidity = "T+2 a T+3 hábiles"
         benchmark = "60/40 Renta Fija + Acciones"
     elif any(k in u for k in ["DEUDA", "RENTA", "BONO", "CORPORATIV", "LARGO PLAZO", "MEDIANO PLAZO", "HIGH YIELD", "CREDITO", "CRÉDITO", "INFLACION", "INFLACIÓN", "UF", "PAGARE", "PAGARÉ"]):
@@ -108,52 +117,78 @@ def classify_fund(name: str, category_raw: str) -> Dict[str, Any]:
     }
 
 
+def _fetch_provider_funds(prov: Dict[str, Any]) -> List[Dict[str, Any]]:
+    rows: List[Dict[str, Any]] = []
+    try:
+        with httpx.Client(timeout=14.0, headers={"User-Agent": USER_AGENT}) as client:
+            r = client.get(f"https://fintual.cl/api/asset_providers/{prov['id']}/conceptual_assets")
+            if r.status_code != 200:
+                return rows
+            for item in r.json().get("data", []):
+                attr = item.get("attributes", {})
+                name = (attr.get("name") or "").strip()
+                run = (attr.get("run") or "").strip()
+                run_digits = run.split("-")[0] if "-" in run else run
+                cat_raw = attr.get("category") or "mutual_fund"
+                meta = classify_fund(name, cat_raw, bank=prov["bank"])
+                cmf_url = (
+                    f"https://www.cmfchile.cl/institucional/mercados/entidad.php"
+                    f"?mercado=V&rut={run_digits}&tipoentidad=RGFMU&vig=VI&control=svs&pestania=1"
+                    if run_digits.isdigit()
+                    else "https://www.cmfchile.cl"
+                )
+                rows.append({
+                    "id": str(item.get("id")),
+                    "bank": prov["bank"],
+                    "bankColor": prov["color"],
+                    "agf": prov["agf"],
+                    "name": name,
+                    "run": run,
+                    "symbol": attr.get("symbol") or "",
+                    "categoryRaw": cat_raw,
+                    "fundType": "Fondo Mutuo" if cat_raw == "mutual_fund" else "Fondo de Inversión",
+                    "cmfUrl": cmf_url,
+                    "source": "CMF Chile (Registro Público)",
+                    **meta,
+                })
+    except Exception:
+        return rows
+    return rows
+
+
 def fetch_bank_funds(force_refresh: bool = False) -> List[Dict[str, Any]]:
     now = time.time()
     if not force_refresh and _FUNDS_CACHE["data"] and (now - _FUNDS_CACHE["ts"]) < 3600 * 6:
         return _FUNDS_CACHE["data"]
 
     funds: List[Dict[str, Any]] = []
-    with httpx.Client(timeout=18.0, headers={"User-Agent": USER_AGENT}) as client:
-        for prov in PROVIDERS:
-            try:
-                r = client.get(f"https://fintual.cl/api/asset_providers/{prov['id']}/conceptual_assets")
-                if r.status_code != 200:
-                    continue
-                for item in r.json().get("data", []):
-                    attr = item.get("attributes", {})
-                    name = (attr.get("name") or "").strip()
-                    run = (attr.get("run") or "").strip()
-                    run_digits = run.split("-")[0] if "-" in run else run
-                    cat_raw = attr.get("category") or "mutual_fund"
-                    meta = classify_fund(name, cat_raw)
-                    cmf_url = (
-                        f"https://www.cmfchile.cl/institucional/mercados/entidad.php"
-                        f"?mercado=V&rut={run_digits}&tipoentidad=RGFMU&vig=VI&control=svs&pestania=1"
-                        if run_digits.isdigit()
-                        else "https://www.cmfchile.cl"
-                    )
-                    funds.append({
-                        "id": str(item.get("id")),
-                        "bank": prov["bank"],
-                        "agf": prov["agf"],
-                        "name": name,
-                        "run": run,
-                        "symbol": attr.get("symbol") or "",
-                        "categoryRaw": cat_raw,
-                        "fundType": "Fondo Mutuo" if cat_raw == "mutual_fund" else "Fondo de Inversión",
-                        "cmfUrl": cmf_url,
-                        "source": "CMF Chile (Registro Público)",
-                        **meta,
-                    })
-            except Exception:
-                continue
+    with ThreadPoolExecutor(max_workers=len(PROVIDERS)) as pool:
+        for batch in pool.map(_fetch_provider_funds, PROVIDERS):
+            funds.extend(batch)
 
     if funds:
-        funds.sort(key=lambda x: (x["bank"], x["assetClass"], x["name"]))
+        bank_order = {p["bank"]: idx for idx, p in enumerate(PROVIDERS)}
+        funds.sort(key=lambda x: (bank_order.get(x["bank"], 99), x["assetClass"], x["name"]))
         _FUNDS_CACHE["ts"] = now
         _FUNDS_CACHE["data"] = funds
     return funds
+
+
+def get_banks_summary(funds: List[Dict[str, Any]]) -> Dict[str, Any]:
+    by_bank: Dict[str, int] = {}
+    for f in funds:
+        by_bank[f["bank"]] = by_bank.get(f["bank"], 0) + 1
+    return {
+        "total": len(funds),
+        "santander": by_bank.get("Santander", 0),
+        "bice": by_bank.get("BICE", 0),
+        "banksCount": len(by_bank),
+        "byBank": [
+            {"bank": p["bank"], "agf": p["agf"], "color": p["color"], "count": by_bank.get(p["bank"], 0)}
+            for p in PROVIDERS
+            if by_bank.get(p["bank"], 0) > 0
+        ],
+    }
 
 
 def evaluate_fund_institutional(
@@ -165,10 +200,14 @@ def evaluate_fund_institutional(
     expected_gross_return_pct: Optional[float] = None,
 ) -> Dict[str, Any]:
     tpm = float(macro.get("tpm", {}).get("valor") or 4.5)
-    uf = float(macro.get("uf", {}).get("valor") or 41446.78)
+    uf = float(macro.get("uf", {}).get("valor") or 41495.04)
     dolar = float(macro.get("dolar", {}).get("valor") or 1034.97)
 
+    horizon_years = max(1, min(int(horizon_years), 30))
+    investment_clp = max(100_000.0, min(float(investment_clp), 50_000_000_000.0))
+
     tac = custom_tac_pct if custom_tac_pct is not None else round((fund["typicalTacMin"] + fund["typicalTacMax"]) / 2, 2)
+    tac = max(0.0, min(float(tac), 10.0))
 
     default_gross = {
         "Money Market / Corto Plazo": round(tpm + 0.3, 2),
@@ -181,8 +220,9 @@ def evaluate_fund_institutional(
     }.get(fund["assetClass"], 8.0)
 
     gross_ret = expected_gross_return_pct if expected_gross_return_pct is not None else default_gross
-    net_ret = max(gross_ret - tac, -5.0)
-    low_fee_tac = 0.45
+    gross_ret = max(-20.0, min(float(gross_ret), 35.0))
+    net_ret = max(gross_ret - tac, -25.0)
+    low_fee_tac = 0.49
 
     projection = []
     for yr in range(0, horizon_years + 1):
@@ -217,7 +257,7 @@ def evaluate_fund_institutional(
         macro_impact = f"Vehículo diversificado sensible al ciclo de tasas (TPM {tpm}%), inflación (UF ${uf:,.2f}) y apetito global por riesgo."
 
     if tac >= 2.2:
-        fee_verdict = "Comisión alta — Evaluar serie digital/patrimonial, APV o ETF equivalente"
+        fee_verdict = "Comisión alta — Evaluar serie digital/patrimonial, APV o alternativa bajo costo"
         score = 6.2
     elif tac >= 1.3:
         fee_verdict = "Comisión moderada — Revisar acceso a Serie Preferente / Inversionista / APV"
@@ -251,7 +291,44 @@ def evaluate_fund_institutional(
             f"Verificar serie exacta en {fund['bank']}: series digitales, inversionista o APV suelen cobrar 40%–65% menos TAC.",
             f"Revisar plazo mínimo de permanencia y comisión de rescate en el Reglamento Interno CMF (RUN {fund['run']}).",
             "Evaluar beneficio tributario 108 LIR / 107 LIR o régimen APV (A o B) según tramo tributario.",
-            f"Comparar rentabilidad neta a 12M y 36M frente a su par directo en {'BICE Inversiones' if fund['bank'] == 'Santander' else 'Santander Asset Management'}.",
+            "Usar el Comparador Multi-Banco para contrastar comisiones y riesgo contra fondos equivalentes de la plaza.",
         ],
         "projection": projection,
+    }
+
+
+def compare_two_funds(
+    fund_a: Dict[str, Any],
+    fund_b: Dict[str, Any],
+    macro: Dict[str, Any],
+    investment_clp: float = 10_000_000,
+    horizon_years: int = 5,
+    tac_a: Optional[float] = None,
+    tac_b: Optional[float] = None,
+) -> Dict[str, Any]:
+    eval_a = evaluate_fund_institutional(fund_a, macro, investment_clp, horizon_years, custom_tac_pct=tac_a)
+    eval_b = evaluate_fund_institutional(fund_b, macro, investment_clp, horizon_years, custom_tac_pct=tac_b)
+    diff_net = eval_a["metrics"]["finalNetCLP"] - eval_b["metrics"]["finalNetCLP"]
+    diff_fee = eval_a["metrics"]["totalFeeDragCLP"] - eval_b["metrics"]["totalFeeDragCLP"]
+    winner = fund_a["bank"] + " (" + fund_a["run"] + ")" if diff_net >= 0 else fund_b["bank"] + " (" + fund_b["run"] + ")"
+
+    merged_projection = []
+    for pa, pb in zip(eval_a["projection"], eval_b["projection"]):
+        merged_projection.append({
+            "year": pa["year"],
+            "fundANet": pa["netCLP"],
+            "fundBNet": pb["netCLP"],
+        })
+
+    return {
+        "evalA": eval_a,
+        "evalB": eval_b,
+        "comparison": {
+            "netAdvantageCLP": abs(diff_net),
+            "feeSavingsCLP": abs(diff_fee),
+            "lowerFeeBank": fund_a["bank"] if eval_a["assumptions"]["tacPct"] <= eval_b["assumptions"]["tacPct"] else fund_b["bank"],
+            "higherNetFund": winner,
+            "sameCategory": fund_a["assetClass"] == fund_b["assetClass"],
+        },
+        "projection": merged_projection,
     }

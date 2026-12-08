@@ -83,22 +83,32 @@ def extract_relevant_tickers(
     return found[:4]
 
 
-def find_matching_funds(message: str, limit: int = 8) -> List[Dict[str, Any]]:
+def find_matching_funds(message: str, limit: int = 10) -> List[Dict[str, Any]]:
     funds = fetch_bank_funds()
     low = message.lower()
-    wants_sant = "santander" in low
-    wants_bice = "bice" in low
 
-    pool = funds
-    if wants_sant and not wants_bice:
-        pool = [f for f in funds if f["bank"] == "Santander"]
-    elif wants_bice and not wants_sant:
-        pool = [f for f in funds if f["bank"] == "BICE"]
+    bank_aliases = {
+        "Santander": ["santander"],
+        "BICE": ["bice"],
+        "Banco de Chile": ["banco de chile", "banchile"],
+        "BCI": ["bci"],
+        "Itaú": ["itau", "itaú"],
+        "Scotiabank": ["scotia", "scotiabank"],
+        "BancoEstado": ["bancoestado", "banco estado"],
+        "Security": ["security"],
+        "LarrainVial": ["larrainvial", "larrain vial"],
+        "Fintual": ["fintual"],
+    }
+    matched_banks = [bk for bk, kws in bank_aliases.items() if any(k in low for k in kws)]
+    pool = [f for f in funds if f["bank"] in matched_banks] if matched_banks else funds
 
-    keywords = [w for w in re.findall(r"[a-záéíóúñ0-9]{3,}", low) if w not in ("como", "para", "sobre", "cual", "cuales", "donde", "quiero", "saber", "mejor", "mejores", "fondo", "fondos", "mutuo", "mutuos", "banco", "bancos", "santander", "bice", "accion", "acciones")]
+    keywords = [
+        w for w in re.findall(r"[a-záéíóúñ0-9]{3,}", low)
+        if w not in ("como", "para", "sobre", "cual", "cuales", "donde", "quiero", "saber", "mejor", "mejores", "fondo", "fondos", "mutuo", "mutuos", "banco", "bancos", "accion", "acciones")
+    ]
     scored = []
     for f in pool:
-        hay = f"{f['name']} {f['assetClass']} {f['run']} {f['currency']}".lower()
+        hay = f"{f['name']} {f['assetClass']} {f['run']} {f['currency']} {f['bank']}".lower()
         score = sum(2 if kw in hay else 0 for kw in keywords)
         if score > 0:
             scored.append((score, f))
@@ -106,10 +116,11 @@ def find_matching_funds(message: str, limit: int = 8) -> List[Dict[str, Any]]:
     if scored:
         return [x[1] for x in scored[:limit]]
 
-    # Default balanced sample from Santander & BICE
-    sant_sample = [f for f in funds if f["bank"] == "Santander"][:4]
-    bice_sample = [f for f in funds if f["bank"] == "BICE"][:4]
-    return sant_sample + bice_sample
+    # Balanced multi-bank sample
+    out = []
+    for bk in (matched_banks or ["Santander", "BICE", "Banco de Chile", "BCI", "Itaú"]):
+        out.extend([f for f in funds if f["bank"] == bk][:2])
+    return out[:limit]
 
 
 def run_copilot_chat(
@@ -285,7 +296,7 @@ def _build_quant_chat_reply(
                 f"- **{fd['name']}** (`{fd['bank']}` · RUN `{fd['run']}`) — {fd['assetClass']} · Moneda `{fd['currency']}` · Riesgo `{fd['riskLevel']}/7` · TAC ref. `{fd['typicalTacRange']}`"
             )
     lines.append(
-        "\n_Tip: Conecta tu clave personal de **Gemini, Claude u OpenAI** en el botón **Conectar IA** arriba a la derecha (se guarda solo en tu navegador) para mantener conversaciones libres profundas sobre cualquier tesis, fondo o estrategia._"
+        "\n**Tip:** Conecta tu clave personal de **Gemini, Claude u OpenAI** en el botón `Conectar IA` arriba a la derecha (se guarda solo en tu navegador) para mantener conversaciones libres profundas sobre cualquier tesis, fondo o estrategia."
     )
     return "\n".join(lines)
 

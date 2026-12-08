@@ -150,7 +150,7 @@ export default function CopilotChatTab({ aiConfig, onOpenSettings }) {
                   ¿Qué quieres analizar hoy?
                 </h3>
                 <p className="text-[13px] text-white/50 mt-1.5 leading-relaxed">
-                  Inyecto automáticamente precios en vivo de Yahoo Finance, ratios P/E · ROE · FCD, el catálogo oficial de los 208 fondos CMF de Santander y BICE, la UF/TPM actual y tu portafolio privado.
+                  Inyecto automáticamente precios en vivo de Yahoo Finance, ratios P/E · ROE · FCD, el catálogo oficial de los +1.000 fondos CMF de 10 bancos/AGF de Chile, la UF/TPM actual y tu portafolio privado.
                 </p>
               </div>
 
