@@ -5,8 +5,9 @@ Terminal financiero web de estilo **Apple Dark (Liquid Glass HIG)** para evaluar
 - **Producción (Vercel):** https://santander-bice-invest.vercel.app
 - **Repositorio (GitHub):** https://github.com/kvil2025/santander-bice-invest
 
-## Privacidad BYOK (Bring Your Own Key)
-- Las claves de **Google Gemini, Anthropic Claude u OpenAI** se guardan **exclusivamente en el navegador (`localStorage`) del usuario** (en su propio PC o teléfono).
+## Privacidad BYOK (Bring Your Own Key) & Modelos Vigentes (Dic 2026)
+- Las claves de **Google Gemini (`gemini-4-neon`, `gemini-4-carbon`, `gemini-4-hydrogen`, `gemini-3.8-flash`)**, **Anthropic Claude (`claude-sonnet-5-5`, `claude-opus-5-5`, `claude-fable-5-2`, `claude-haiku-5-5`)** u **OpenAI (`gpt-6.2-sol`, `gpt-6.2-astra`, `gpt-6.1-terra`, `gpt-6-luna`)** se guardan **exclusivamente en el navegador (`localStorage`) del usuario** (en su propio PC o teléfono).
+- Incluye botón **"Probar clave y listar modelos"** (`/api/ai/test`) que valida tu clave contra el proveedor en tiempo real y carga automáticamente los modelos habilitados en tu cuenta.
 - El backend en Vercel es **100% stateless**: recibe la clave por HTTPS solo durante la petición del usuario, genera el análisis en memoria y nunca la persiste ni la comparte.
 - El módulo **Portafolio** también se guarda de manera privada en el navegador de cada usuario y valoriza las acciones en vivo.
 
